@@ -32,16 +32,18 @@
 #include <QRegularExpression>
 #include <QUrlQuery>
 
+#include "base/global.h"
 #include "base/logger.h"
-#include "base/net/downloadhandler.h"
 #include "base/net/downloadmanager.h"
+#include "base/version.h"
 
+using namespace std::chrono_literals;
 using namespace Net;
+
+const std::chrono::seconds IP_CHECK_INTERVAL = 30min;
 
 DNSUpdater::DNSUpdater(QObject *parent)
     : QObject(parent)
-    , m_state(OK)
-    , m_service(DNS::NONE)
 {
     updateCredentials();
 
@@ -51,13 +53,14 @@ DNSUpdater::DNSUpdater(QObject *parent)
     m_lastIP = QHostAddress(pref->getDNSLastIP());
 
     // Start IP checking timer
-    m_ipCheckTimer.setInterval(IP_CHECK_INTERVAL_MS);
+    m_ipCheckTimer.setInterval(IP_CHECK_INTERVAL);
     connect(&m_ipCheckTimer, &QTimer::timeout, this, &DNSUpdater::checkPublicIP);
     m_ipCheckTimer.start();
 
     // Check lastUpdate to avoid flooding
     if (!m_lastIPCheckTime.isValid()
-        || (m_lastIPCheckTime.secsTo(QDateTime::currentDateTime()) * 1000 > IP_CHECK_INTERVAL_MS)) {
+        || (m_lastIPCheckTime.secsTo(QDateTime::currentDateTime()) > IP_CHECK_INTERVAL.count()))
+    {
         checkPublicIP();
     }
 }
@@ -74,46 +77,47 @@ void DNSUpdater::checkPublicIP()
 {
     Q_ASSERT(m_state == OK);
 
-    DownloadHandler *handler = DownloadManager::instance()->download(
-                DownloadRequest("http://checkip.dyndns.org").userAgent("qBittorrent/" QBT_VERSION_2));
-    connect(handler, static_cast<void (Net::DownloadHandler::*)(const QString &, const QByteArray &)>(&Net::DownloadHandler::downloadFinished)
-            , this, &DNSUpdater::ipRequestFinished);
-    connect(handler, &Net::DownloadHandler::downloadFailed, this, &DNSUpdater::ipRequestFailed);
+    DownloadManager::instance()->download(
+            DownloadRequest(u"https://checkip.dyndns.org"_s).userAgent(QStringLiteral("qBittorrent/" QBT_VERSION_2))
+            , Preferences::instance()->useProxyForGeneralPurposes(), this, &DNSUpdater::ipRequestFinished);
 
     m_lastIPCheckTime = QDateTime::currentDateTime();
 }
 
-void DNSUpdater::ipRequestFinished(const QString &url, const QByteArray &data)
+void DNSUpdater::ipRequestFinished(const DownloadResult &result)
 {
-    Q_UNUSED(url);
+    if (result.status != DownloadStatus::Success)
+    {
+        qWarning() << "IP request failed:" << result.errorString;
+        return;
+    }
 
     // Parse response
-    const QRegularExpressionMatch ipRegexMatch = QRegularExpression("Current IP Address:\\s+([^<]+)</body>").match(data);
-    if (ipRegexMatch.hasMatch()) {
-        QString ipStr = ipRegexMatch.captured(1);
+    const QRegularExpressionMatch ipRegexMatch = QRegularExpression(u"Current IP Address:\\s+([^<]+)</body>"_s).match(QString::fromUtf8(result.data));
+    if (ipRegexMatch.hasMatch())
+    {
+        const QString ipStr = ipRegexMatch.captured(1);
         qDebug() << Q_FUNC_INFO << "Regular expression captured the following IP:" << ipStr;
-        QHostAddress newIp(ipStr);
-        if (!newIp.isNull()) {
-            if (m_lastIP != newIp) {
+        const QHostAddress newIp {ipStr};
+        if (!newIp.isNull())
+        {
+            if (m_lastIP != newIp)
+            {
                 qDebug() << Q_FUNC_INFO << "The IP address changed, report the change to DynDNS...";
                 qDebug() << m_lastIP.toString() << "->" << newIp.toString();
                 m_lastIP = newIp;
                 updateDNSService();
             }
         }
-        else {
+        else
+        {
             qWarning() << Q_FUNC_INFO << "Failed to construct a QHostAddress from the IP string";
         }
     }
-    else {
+    else
+    {
         qWarning() << Q_FUNC_INFO << "Regular expression failed to capture the IP address";
     }
-}
-
-void DNSUpdater::ipRequestFailed(const QString &url, const QString &error)
-{
-    Q_UNUSED(url);
-    qWarning() << "IP request failed:" << error;
 }
 
 void DNSUpdater::updateDNSService()
@@ -121,42 +125,38 @@ void DNSUpdater::updateDNSService()
     qDebug() << Q_FUNC_INFO;
 
     m_lastIPCheckTime = QDateTime::currentDateTime();
-    DownloadHandler *handler = DownloadManager::instance()->download(
-                DownloadRequest(getUpdateUrl()).userAgent("qBittorrent/" QBT_VERSION_2));
-    connect(handler, static_cast<void (Net::DownloadHandler::*)(const QString &, const QByteArray &)>(&Net::DownloadHandler::downloadFinished)
-            , this, &DNSUpdater::ipUpdateFinished);
-    connect(handler, &Net::DownloadHandler::downloadFailed, this, &DNSUpdater::ipUpdateFailed);
+    DownloadManager::instance()->download(
+            DownloadRequest(getUpdateUrl()).userAgent(QStringLiteral("qBittorrent/" QBT_VERSION_2))
+            , Preferences::instance()->useProxyForGeneralPurposes(), this, &DNSUpdater::ipUpdateFinished);
 }
 
 QString DNSUpdater::getUpdateUrl() const
 {
     QUrl url;
-#ifdef QT_NO_OPENSSL
-    url.setScheme("http");
-#else
-    url.setScheme("https");
-#endif
+    url.setScheme(u"https"_s);
     url.setUserName(m_username);
     url.setPassword(m_password);
 
     Q_ASSERT(!m_lastIP.isNull());
     // Service specific
-    switch (m_service) {
-    case DNS::DYNDNS:
-        url.setHost("members.dyndns.org");
+    switch (m_service)
+    {
+    case DNS::Service::DynDNS:
+        url.setHost(u"members.dyndns.org"_s);
         break;
-    case DNS::NOIP:
-        url.setHost("dynupdate.no-ip.com");
+    case DNS::Service::NoIP:
+        url.setHost(u"dynupdate.no-ip.com"_s);
         break;
     default:
         qWarning() << "Unrecognized Dynamic DNS service!";
-        Q_ASSERT(0);
+        Q_UNREACHABLE();
+        break;
     }
-    url.setPath("/nic/update");
+    url.setPath(u"/nic/update"_s);
 
     QUrlQuery urlQuery(url);
-    urlQuery.addQueryItem("hostname", m_domain);
-    urlQuery.addQueryItem("myip", m_lastIP.toString());
+    urlQuery.addQueryItem(u"hostname"_s, m_domain);
+    urlQuery.addQueryItem(u"myip"_s, m_lastIP.toString());
     url.setQuery(urlQuery);
     Q_ASSERT(url.isValid());
 
@@ -164,33 +164,29 @@ QString DNSUpdater::getUpdateUrl() const
     return url.toString();
 }
 
-void DNSUpdater::ipUpdateFinished(const QString &url, const QByteArray &data)
+void DNSUpdater::ipUpdateFinished(const DownloadResult &result)
 {
-    Q_UNUSED(url);
-    // Parse reply
-    processIPUpdateReply(data);
-}
-
-void DNSUpdater::ipUpdateFailed(const QString &url, const QString &error)
-{
-    Q_UNUSED(url);
-    qWarning() << "IP update failed:" << error;
+    if (result.status == DownloadStatus::Success)
+        processIPUpdateReply(QString::fromUtf8(result.data));
+    else
+        qWarning() << "IP update failed:" << result.errorString;
 }
 
 void DNSUpdater::processIPUpdateReply(const QString &reply)
 {
-    Logger *const logger = Logger::instance();
     qDebug() << Q_FUNC_INFO << reply;
-    QString code = reply.split(" ").first();
+    const QString code = reply.split(u' ').first();
     qDebug() << Q_FUNC_INFO << "Code:" << code;
 
-    if ((code == "good") || (code == "nochg")) {
-        logger->addMessage(tr("Your dynamic DNS was successfully updated."), Log::INFO);
+    if ((code == u"good") || (code == u"nochg"))
+    {
+        LogMsg(tr("Your dynamic DNS was successfully updated."), Log::INFO);
         return;
     }
 
-    if ((code == "911") || (code == "dnserr")) {
-        logger->addMessage(tr("Dynamic DNS error: The service is temporarily unavailable, it will be retried in 30 minutes."), Log::CRITICAL);
+    if ((code == u"911") || (code == u"dnserr"))
+    {
+        LogMsg(tr("Dynamic DNS error: The service is temporarily unavailable, it will be retried in 30 minutes."), Log::CRITICAL);
         m_lastIP.clear();
         // It will retry in 30 minutes because the timer was not stopped
         return;
@@ -199,34 +195,39 @@ void DNSUpdater::processIPUpdateReply(const QString &reply)
     // Everything below is an error, stop updating until the user updates something
     m_ipCheckTimer.stop();
     m_lastIP.clear();
-    if (code == "nohost") {
-        logger->addMessage(tr("Dynamic DNS error: hostname supplied does not exist under specified account."), Log::CRITICAL);
+    if (code == u"nohost")
+    {
+        LogMsg(tr("Dynamic DNS error: hostname supplied does not exist under specified account."), Log::CRITICAL);
         m_state = INVALID_CREDS;
         return;
     }
 
-    if (code == "badauth") {
-        logger->addMessage(tr("Dynamic DNS error: Invalid username/password."), Log::CRITICAL);
+    if (code == u"badauth")
+    {
+        LogMsg(tr("Dynamic DNS error: Invalid username/password."), Log::CRITICAL);
         m_state = INVALID_CREDS;
         return;
     }
 
-    if (code == "badagent") {
-        logger->addMessage(tr("Dynamic DNS error: qBittorrent was blacklisted by the service, please report a bug at http://bugs.qbittorrent.org."),
+    if (code == u"badagent")
+    {
+        LogMsg(tr("Dynamic DNS error: qBittorrent was blacklisted by the service, please submit a bug report at https://bugs.qbittorrent.org."),
                            Log::CRITICAL);
         m_state = FATAL;
         return;
     }
 
-    if (code == "!donator") {
-        logger->addMessage(tr("Dynamic DNS error: %1 was returned by the service, please report a bug at http://bugs.qbittorrent.org.").arg("!donator"),
+    if (code == u"!donator")
+    {
+        LogMsg(tr("Dynamic DNS error: %1 was returned by the service, please submit a bug report at https://bugs.qbittorrent.org.").arg(u"!donator"_s),
                            Log::CRITICAL);
         m_state = FATAL;
         return;
     }
 
-    if (code == "abuse") {
-        logger->addMessage(tr("Dynamic DNS error: Your username was blocked due to abuse."), Log::CRITICAL);
+    if (code == u"abuse")
+    {
+        LogMsg(tr("Dynamic DNS error: Your username was blocked due to abuse."), Log::CRITICAL);
         m_state = FATAL;
     }
 }
@@ -235,18 +236,20 @@ void DNSUpdater::updateCredentials()
 {
     if (m_state == FATAL) return;
     Preferences *const pref = Preferences::instance();
-    Logger *const logger = Logger::instance();
     bool change = false;
     // Get DNS service information
-    if (m_service != pref->getDynDNSService()) {
+    if (m_service != pref->getDynDNSService())
+    {
         m_service = pref->getDynDNSService();
         change = true;
     }
-    if (m_domain != pref->getDynDomainName()) {
+    if (m_domain != pref->getDynDomainName())
+    {
         m_domain = pref->getDynDomainName();
-        const QRegularExpressionMatch domainRegexMatch = QRegularExpression("^(?:(?!\\d|-)[a-zA-Z0-9\\-]{1,63}\\.)+[a-zA-Z]{2,}$").match(m_domain);
-        if (!domainRegexMatch.hasMatch()) {
-            logger->addMessage(tr("Dynamic DNS error: supplied domain name is invalid."), Log::CRITICAL);
+        const QRegularExpressionMatch domainRegexMatch = QRegularExpression(u"^(?:(?!\\d|-)[a-zA-Z0-9\\-]{1,63}\\.)+[a-zA-Z]{2,}$"_s).match(m_domain);
+        if (!domainRegexMatch.hasMatch())
+        {
+            LogMsg(tr("Dynamic DNS error: supplied domain name is invalid."), Log::CRITICAL);
             m_lastIP.clear();
             m_ipCheckTimer.stop();
             m_state = INVALID_CREDS;
@@ -254,10 +257,12 @@ void DNSUpdater::updateCredentials()
         }
         change = true;
     }
-    if (m_username != pref->getDynDNSUsername()) {
+    if (m_username != pref->getDynDNSUsername())
+    {
         m_username = pref->getDynDNSUsername();
-        if (m_username.length() < 4) {
-            logger->addMessage(tr("Dynamic DNS error: supplied username is too short."), Log::CRITICAL);
+        if (m_username.length() < 4)
+        {
+            LogMsg(tr("Dynamic DNS error: supplied username is too short."), Log::CRITICAL);
             m_lastIP.clear();
             m_ipCheckTimer.stop();
             m_state = INVALID_CREDS;
@@ -265,10 +270,12 @@ void DNSUpdater::updateCredentials()
         }
         change = true;
     }
-    if (m_password != pref->getDynDNSPassword()) {
+    if (m_password != pref->getDynDNSPassword())
+    {
         m_password = pref->getDynDNSPassword();
-        if (m_password.length() < 4) {
-            logger->addMessage(tr("Dynamic DNS error: supplied password is too short."), Log::CRITICAL);
+        if (m_password.length() < 4)
+        {
+            LogMsg(tr("Dynamic DNS error: supplied password is too short."), Log::CRITICAL);
             m_lastIP.clear();
             m_ipCheckTimer.stop();
             m_state = INVALID_CREDS;
@@ -277,22 +284,25 @@ void DNSUpdater::updateCredentials()
         change = true;
     }
 
-    if ((m_state == INVALID_CREDS) && change) {
+    if ((m_state == INVALID_CREDS) && change)
+    {
         m_state = OK; // Try again
         m_ipCheckTimer.start();
         checkPublicIP();
     }
 }
 
-QUrl DNSUpdater::getRegistrationUrl(int service)
+QUrl DNSUpdater::getRegistrationUrl(const DNS::Service service)
 {
-    switch (service) {
-    case DNS::DYNDNS:
-        return QUrl("https://www.dyndns.com/account/services/hosts/add.html");
-    case DNS::NOIP:
-        return QUrl("https://www.noip.com/remote-access");
+    switch (service)
+    {
+    case DNS::Service::DynDNS:
+        return {u"https://account.dyn.com/entrance/"_s};
+    case DNS::Service::NoIP:
+        return {u"https://www.noip.com/remote-access"_s};
     default:
-        Q_ASSERT(0);
+        Q_UNREACHABLE();
+        break;
     }
-    return QUrl();
+    return {};
 }

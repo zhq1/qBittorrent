@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,28 +27,24 @@
  * exception statement from your version.
  */
 
-#ifndef TORRENTCONTENTMODELITEM_H
-#define TORRENTCONTENTMODELITEM_H
+#pragma once
 
+#include <QCoreApplication>
 #include <QList>
-#include <QVariant>
 
-namespace prio
-{
-    enum FilePriority
-    {
-        IGNORED=0,
-        NORMAL=1,
-        HIGH=6,
-        MAXIMUM=7,
-        MIXED=-1
-    };
-}
+#include "base/bittorrent/downloadpriority.h"
+
+class QVariant;
 
 class TorrentContentModelFolder;
 
 class TorrentContentModelItem
 {
+    Q_DECLARE_TR_FUNCTIONS(TorrentContentModelItem)
+    Q_DISABLE_COPY_MOVE(TorrentContentModelItem)
+
+    friend class TorrentContentModelFolder;
+
 public:
     enum TreeItemColumns
     {
@@ -66,7 +63,7 @@ public:
         FolderType
     };
 
-    TorrentContentModelItem(TorrentContentModelFolder *parent);
+    TorrentContentModelItem();
     virtual ~TorrentContentModelItem();
 
     bool isRootItem() const;
@@ -82,24 +79,25 @@ public:
 
     qreal availability() const;
 
-    int priority() const;
-    virtual void setPriority(int newPriority, bool updateParent = true) = 0;
+    BitTorrent::DownloadPriority priority() const;
+    virtual void setPriority(BitTorrent::DownloadPriority newPriority, bool updateParent = true) = 0;
 
     int columnCount() const;
-    QVariant data(int column) const;
+    QString displayData(int column) const;
+    QVariant underlyingData(int column) const;
     int row() const;
 
 protected:
-    TorrentContentModelFolder *m_parentItem;
     // Root item members
-    QList<QVariant> m_itemData;
+    QList<QString> m_itemData;
     // Non-root item members
     QString m_name;
-    qulonglong m_size;
-    qulonglong m_remaining;
-    int m_priority;
-    qreal m_progress;
-    qreal m_availability;
-};
+    qulonglong m_size = 0;
+    qulonglong m_remaining = 0;
+    BitTorrent::DownloadPriority m_priority = BitTorrent::DownloadPriority::Normal;
+    qreal m_progress = 0;
+    qreal m_availability = -1;
 
-#endif // TORRENTCONTENTMODELITEM_H
+private:
+    TorrentContentModelFolder *m_parentItem = nullptr;
+};

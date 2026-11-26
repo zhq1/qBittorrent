@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022  Mike Tzou (Chocobo1)
  * Copyright (C) 2016  Eugene Shalygin
  *
  * This program is free software; you can redistribute it and/or
@@ -26,186 +27,158 @@
  * exception statement from your version.
  */
 
-#ifndef QBITTORRENT_UTILS_VERSION_H
-#define QBITTORRENT_UTILS_VERSION_H
+#pragma once
 
 #include <array>
-#include <stdexcept>
+#include <type_traits>
 
-#include <QDebug>
+#include <QList>
+#include <QMetaType>
 #include <QString>
+#include <QStringView>
 
 namespace Utils
 {
-    template <typename T, std::size_t N, std::size_t Mandatory = N>
-    class Version
+    // This class provides a default implementation of `isValid()` that should work for most cases
+    // It is ultimately up to the user to decide whether the version numbers are useful/meaningful
+    template <int N, int Mandatory = N>
+    class Version final
     {
-        static_assert(N > 0, "The number of version components may not be smaller than 1");
-        static_assert(N >= Mandatory,
+        static_assert((N > 0), "The number of version components may not be smaller than 1");
+        static_assert((Mandatory > 0), "The number of mandatory components may not be smaller than 1");
+        static_assert((N >= Mandatory),
                       "The number of mandatory components may not be larger than the total number of components");
 
     public:
-        typedef T ComponentType;
-        typedef Version<T, N, Mandatory> ThisType;
+        using ThisType = Version<N, Mandatory>;
 
-        constexpr Version()
-            : m_components {{}}
+        constexpr Version() = default;
+
+        Version(const QStringView string)
         {
+            *this = fromString(string);
         }
 
-        constexpr Version(const ThisType &other) = default;
-
-        template <typename ... Other>
-        constexpr Version(Other ... components)
-            : m_components {{static_cast<T>(components) ...}}
+        template <typename ... Ts>
+        constexpr Version(Ts ... params)
+            requires std::conjunction_v<std::is_convertible<Ts, int>...>
+            : m_components {{params ...}}
         {
-        }
-
-        /**
-         * @brief Creates version from string in format "x.y.z"
-         *
-         * @param version Version string in format "x.y.z"
-         * @throws std::runtime_error if parsing fails
-         */
-        Version(const QString &version)
-            : Version {version.split(QLatin1Char('.'))}
-        {
-        }
-
-        /**
-         * @brief Creates version from byte array in format "x.y.z"
-         *
-         * @param version Version string in format "x.y.z"
-         * @throws std::runtime_error if parsing fails
-         */
-        Version(const QByteArray &version)
-            : Version {version.split('.')}
-        {
-        }
-
-        constexpr ComponentType majorNumber() const
-        {
-            static_assert(N >= 1, "The number of version components is too small");
-            return m_components[0];
-        }
-
-        constexpr ComponentType minorNumber() const
-        {
-            static_assert(N >= 2, "The number of version components is too small");
-            return m_components[1];
-        }
-
-        constexpr ComponentType revisionNumber() const
-        {
-            static_assert(N >= 3, "The number of version components is too small");
-            return m_components[2];
-        }
-
-        constexpr ComponentType patchNumber() const
-        {
-            static_assert(N >= 4, "The number of version components is too small");
-            return m_components[3];
-        }
-
-        constexpr ComponentType operator[](const std::size_t i) const
-        {
-            return m_components.at(i);
-        }
-
-        operator QString() const
-        {
-            // find the last one non-zero component
-            std::size_t lastSignificantIndex = N - 1;
-            while ((lastSignificantIndex > 0) && ((*this)[lastSignificantIndex] == 0))
-                --lastSignificantIndex;
-
-            if (lastSignificantIndex + 1 < Mandatory)     // lastSignificantIndex >= 0
-                lastSignificantIndex = Mandatory - 1;     // and Mandatory >= 1
-
-            QString res = QString::number((*this)[0]);
-            for (std::size_t i = 1; i <= lastSignificantIndex; ++i)
-                res += QLatin1Char('.') + QString::number((*this)[i]);
-            return res;
+            static_assert((sizeof...(Ts) <= N), "Too many parameters provided");
+            static_assert((sizeof...(Ts) >= Mandatory), "Not enough parameters provided");
         }
 
         constexpr bool isValid() const
         {
-            return (*this != ThisType {});
-        }
-
-        constexpr bool operator==(const ThisType &other) const
-        {
-            return (m_components == other.m_components);
-        }
-
-        constexpr bool operator<(const ThisType &other) const
-        {
-            return (m_components < other.m_components);
-        }
-
-        constexpr bool operator>(const ThisType &other) const
-        {
-            return (m_components > other.m_components);
-        }
-
-        template <typename StringClassWithSplitMethod>
-        static Version tryParse(const StringClassWithSplitMethod &s, const Version &defaultVersion)
-        {
-            try {
-                return Version(s);
+            bool hasValid = false;
+            for (const int i : m_components)
+            {
+                if (i < 0)
+                    return false;
+                if (i > 0)
+                    hasValid = true;
             }
-            catch (const std::runtime_error &er) {
-                qDebug() << "Error parsing version:" << er.what();
-                return defaultVersion;
-            }
+            return hasValid;
         }
 
-    private:
-        using ComponentsArray = std::array<T, N>;
-
-        template <typename StringsList>
-        static ComponentsArray parseList(const StringsList &versionParts)
+        constexpr int majorNumber() const
         {
-            if ((static_cast<std::size_t>(versionParts.size()) > N)
-                || (static_cast<std::size_t>(versionParts.size()) < Mandatory))
-                throw std::runtime_error ("Incorrect number of version components");
+            return m_components[0];
+        }
 
-            bool ok = false;
-            ComponentsArray res {{}};
-            for (std::size_t i = 0; i < static_cast<std::size_t>(versionParts.size()); ++i) {
-                res[i] = static_cast<T>(versionParts[i].toInt(&ok));
-                if (!ok)
-                    throw std::runtime_error("Can not parse version component");
-            }
+        constexpr int minorNumber() const
+        {
+            static_assert((N >= 2), "The number of version components is too small");
+
+            return m_components[1];
+        }
+
+        constexpr int revisionNumber() const
+        {
+            static_assert((N >= 3), "The number of version components is too small");
+
+            return m_components[2];
+        }
+
+        constexpr int patchNumber() const
+        {
+            static_assert((N >= 4), "The number of version components is too small");
+
+            return m_components[3];
+        }
+
+        constexpr int operator[](const int i) const
+        {
+            return m_components.at(i);
+        }
+
+        QString toString() const
+        {
+            // find the last one non-zero component
+            int lastSignificantIndex = N - 1;
+            while ((lastSignificantIndex > 0) && (m_components[lastSignificantIndex] == 0))
+                --lastSignificantIndex;
+
+            if ((lastSignificantIndex + 1) < Mandatory)   // lastSignificantIndex >= 0
+                lastSignificantIndex = Mandatory - 1;     // and Mandatory >= 1
+
+            QString res = QString::number(m_components[0]);
+            for (int i = 1; i <= lastSignificantIndex; ++i)
+                res += (u'.' + QString::number(m_components[i]));
             return res;
         }
 
-        template <typename StringsList>
-        Version(const StringsList &versionParts)
-            : m_components (parseList(versionParts)) // GCC 4.8.4 has problems with the uniform initializer here
+        friend constexpr bool operator==(const ThisType &left, const ThisType &right)
         {
+            return (left.m_components == right.m_components);
         }
 
-        ComponentsArray m_components;
+        friend constexpr bool operator<(const ThisType &left, const ThisType &right)
+        {
+            return (left.m_components < right.m_components);
+        }
+
+        static Version fromString(const QStringView string, const Version &defaultVersion = {})
+        {
+            const QList<QStringView> stringParts = string.split(u'.');
+            const qsizetype count = stringParts.size();
+
+            if ((count > N) || (count < Mandatory))
+                return defaultVersion;
+
+            Version version;
+            for (int i = 0; i < count; ++i)
+            {
+                bool ok = false;
+                version.m_components[i] = stringParts[i].toInt(&ok);
+                if (!ok)
+                    return defaultVersion;
+            }
+
+            return version;
+        }
+
+    private:
+        std::array<int, N> m_components {{}};
     };
 
-    template <typename T, std::size_t N, std::size_t Mandatory>
-    constexpr bool operator!=(const Version<T, N, Mandatory> &left, const Version<T, N, Mandatory> &right)
+    template <int N, int Mandatory>
+    constexpr bool operator>(const Version<N, Mandatory> &left, const Version<N, Mandatory> &right)
     {
-        return !(left == right);
+        return (right < left);
     }
 
-    template <typename T, std::size_t N, std::size_t Mandatory>
-    constexpr bool operator<=(const Version<T, N, Mandatory> &left, const Version<T, N, Mandatory> &right)
+    template <int N, int Mandatory>
+    constexpr bool operator<=(const Version<N, Mandatory> &left, const Version<N, Mandatory> &right)
     {
         return !(left > right);
     }
 
-    template <typename T, std::size_t N, std::size_t Mandatory>
-    constexpr bool operator>=(const Version<T, N, Mandatory> &left, const Version<T, N, Mandatory> &right)
+    template <int N, int Mandatory>
+    constexpr bool operator>=(const Version<N, Mandatory> &left, const Version<N, Mandatory> &right)
     {
         return !(left < right);
     }
 }
 
-#endif // QBITTORRENT_UTILS_VERSION_H
+Q_DECLARE_METATYPE(Utils::Version<2>)

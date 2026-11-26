@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022-2024  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,8 +27,7 @@
  * exception statement from your version.
  */
 
-#ifndef UTILS_FS_H
-#define UTILS_FS_H
+#pragma once
 
 /**
  * Utility functions related to file system.
@@ -35,37 +35,41 @@
 
 #include <QString>
 
-namespace Utils
+#include "base/3rdparty/expected.hpp"
+#include "base/global.h"
+#include "base/pathfwd.h"
+
+class QDateTime;
+class QStringView;
+
+namespace Utils::Fs
 {
-    namespace Fs
-    {
-        QString toNativePath(const QString &path);
-        QString fromNativePath(const QString &path);
-        QString fileExtension(const QString &filename);
-        QString fileName(const QString &filePath);
-        QString folderName(const QString &filePath);
-        qint64 computePathSize(const QString &path);
-        bool sameFiles(const QString &path1, const QString &path2);
-        QString toValidFileSystemName(const QString &name, bool allowSeparators = false
-                , const QString &pad = QLatin1String(" "));
-        bool isValidFileSystemName(const QString &name, bool allowSeparators = false);
-        qint64 freeDiskSpaceOnPath(const QString &path);
-        QString branchPath(const QString &filePath, QString *removed = nullptr);
-        bool sameFileNames(const QString &first, const QString &second);
-        QString expandPath(const QString &path);
-        QString expandPathAbs(const QString &path);
-        bool isRegularFile(const QString &path);
+    qint64 computePathSize(const Path &path);
+    qint64 freeDiskSpaceOnPath(const Path &path);
 
-        bool smartRemoveEmptyFolderTree(const QString &path);
-        bool forceRemove(const QString &filePath);
-        void removeDirRecursive(const QString &path);
+    bool isValidFileName(QStringView name);
+    bool isRegularFile(const Path &path);
+    bool isDir(const Path &path);
+    bool isReadable(const Path &path);
+    bool isWritable(const Path &path);
+    bool isNetworkFileSystem(const Path &path);
+    QDateTime lastModified(const Path &path);
+    bool isSameFile(const Path &path1, const Path &path2);
 
-        QString tempPath();
+    QString toValidFileName(QStringView name, const QString &pad = u"_"_s);
+    Path toAbsolutePath(const Path &path);
+    Path toCanonicalPath(const Path &path);
 
-#if !defined Q_OS_WIN && !defined Q_OS_HAIKU
-        bool isNetworkFileSystem(const QString &path);
-#endif
-    }
+    bool copyFile(const Path &from, const Path &to);
+    bool renameFile(const Path &from, const Path &to);
+    nonstd::expected<void, QString> removeFile(const Path &path);
+    nonstd::expected<void, QString> moveFileToTrash(const Path &path);
+    bool mkdir(const Path &dirPath);
+    bool mkpath(const Path &dirPath);
+    bool rmdir(const Path &dirPath);
+    void removeDirRecursively(const Path &path);
+    bool smartRemoveEmptyFolderTree(const Path &path);
+
+    Path homePath();
+    Path tempPath();
 }
-
-#endif // UTILS_FS_H

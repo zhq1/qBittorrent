@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022-2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -28,93 +29,82 @@
 
 #include "torrentcontentmodel.h"
 
-#include <QDir>
+#include <algorithm>
+
 #include <QFileIconProvider>
 #include <QFileInfo>
+#include <QFuture>
 #include <QIcon>
-#include <QMap>
+#include <QMimeData>
+#include <QPointer>
+#include <QScopeGuard>
+#include <QSet>
+#include <QUrl>
 
-#if defined(Q_OS_WIN)
-#include <Windows.h>
-#include <Shellapi.h>
-#include <QtWin>
-#else
+#if defined(Q_OS_MACOS)
+#define QBT_PIXMAP_CACHE_FOR_FILE_ICONS
+#include <QPixmapCache>
+#elif !defined(Q_OS_WIN)
 #include <QMimeDatabase>
 #include <QMimeType>
 #endif
 
-#if defined Q_OS_WIN || defined Q_OS_MAC
-#define QBT_PIXMAP_CACHE_FOR_FILE_ICONS
-#include <QPixmapCache>
-#endif
-
-#include "base/utils/misc.h"
+#include "base/bittorrent/downloadpriority.h"
+#include "base/bittorrent/torrentcontenthandler.h"
+#include "base/exceptions.h"
+#include "base/global.h"
+#include "base/path.h"
 #include "base/utils/fs.h"
-#include "guiiconprovider.h"
 #include "torrentcontentmodelfile.h"
 #include "torrentcontentmodelfolder.h"
 #include "torrentcontentmodelitem.h"
+#include "uithememanager.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include "macutilities.h"
 #endif
 
 namespace
 {
-    QIcon getDirectoryIcon()
-    {
-        static QIcon cached = GuiIconProvider::instance()->getIcon("inode-directory");
-        return cached;
-    }
-
     class UnifiedFileIconProvider : public QFileIconProvider
     {
     public:
+        UnifiedFileIconProvider()
+            : m_textPlainIcon {UIThemeManager::instance()->getIcon(u"help-about"_s, u"text-plain"_s)}
+        {
+        }
+
         using QFileIconProvider::icon;
 
-        QIcon icon(const QFileInfo &info) const override
+        QIcon icon(const QFileInfo &) const override
         {
-            Q_UNUSED(info);
-            static QIcon cached = GuiIconProvider::instance()->getIcon("text-plain");
-            return cached;
+            return m_textPlainIcon;
         }
+
+    private:
+        QIcon m_textPlainIcon;
     };
 
 #ifdef QBT_PIXMAP_CACHE_FOR_FILE_ICONS
-    struct Q_DECL_UNUSED PixmapCacheSetup
-    {
-        static const int PixmapCacheForIconsSize = 2 * 1024 * 1024; // 2 MiB for file icons
-
-        PixmapCacheSetup()
-        {
-            QPixmapCache::setCacheLimit(QPixmapCache::cacheLimit() + PixmapCacheForIconsSize);
-        }
-
-        ~PixmapCacheSetup()
-        {
-            Q_ASSERT(QPixmapCache::cacheLimit() > PixmapCacheForIconsSize);
-            QPixmapCache::setCacheLimit(QPixmapCache::cacheLimit() - PixmapCacheForIconsSize);
-        }
-    };
-
-    PixmapCacheSetup pixmapCacheSetup;
-
     class CachingFileIconProvider : public UnifiedFileIconProvider
     {
     public:
         using QFileIconProvider::icon;
 
-        QIcon icon(const QFileInfo &info) const final override
+        QIcon icon(const QFileInfo &info) const final
         {
             const QString ext = info.suffix();
-            if (!ext.isEmpty()) {
+            if (!ext.isEmpty())
+            {
                 QPixmap cached;
-                if (QPixmapCache::find(ext, &cached)) return QIcon(cached);
+                if (QPixmapCache::find(ext, &cached))
+                    return {cached};
 
                 const QPixmap pixmap = pixmapForExtension(ext);
-                if (!pixmap.isNull()) {
+                if (!pixmap.isNull())
+                {
                     QPixmapCache::insert(ext, pixmap);
-                    return QIcon(pixmap);
+                    return {pixmap};
                 }
             }
             return UnifiedFileIconProvider::icon(info);
@@ -125,35 +115,17 @@ namespace
     };
 #endif // QBT_PIXMAP_CACHE_FOR_FILE_ICONS
 
-#if defined(Q_OS_WIN)
-    // See QTBUG-25319 for explanation why this is required
-    class WinShellFileIconProvider final : public CachingFileIconProvider
-    {
-        QPixmap pixmapForExtension(const QString &ext) const override
-        {
-            const QString extWithDot = QLatin1Char('.') + ext;
-            SHFILEINFO sfi {};
-            HRESULT hr = ::SHGetFileInfoW(extWithDot.toStdWString().c_str(),
-                FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_USEFILEATTRIBUTES);
-            if (FAILED(hr))
-                return QPixmap();
-
-            QPixmap iconPixmap = QtWin::fromHICON(sfi.hIcon);
-            ::DestroyIcon(sfi.hIcon);
-            return iconPixmap;
-        }
-    };
-#elif defined(Q_OS_MAC)
-    // There is a similar bug on macOS, to be reported to Qt
+#if defined(Q_OS_MACOS)
+    // There is a bug on macOS, to be reported to Qt
     // https://github.com/qbittorrent/qBittorrent/pull/6156#issuecomment-316302615
-    class MacFileIconProvider final: public CachingFileIconProvider
+    class MacFileIconProvider final : public CachingFileIconProvider
     {
         QPixmap pixmapForExtension(const QString &ext) const override
         {
             return MacUtils::pixmapForExtension(ext, QSize(32, 32));
         }
     };
-#else
+#elif !defined(Q_OS_WIN)
     /**
      * @brief Tests whether QFileIconProvider actually works
      *
@@ -164,54 +136,47 @@ namespace
      */
     bool doesQFileIconProviderWork()
     {
+        const Path PSEUDO_UNIQUE_FILE_NAME = Utils::Fs::tempPath() / Path(u"qBittorrent-test-QFileIconProvider-845eb448-7ad5-4cdb-b764-b3f322a266a9"_s);
         QFileIconProvider provider;
-        const char PSEUDO_UNIQUE_FILE_NAME[] = "/tmp/qBittorrent-test-QFileIconProvider-845eb448-7ad5-4cdb-b764-b3f322a266a9";
-        QIcon testIcon1 = provider.icon(QFileInfo(
-            QLatin1String(PSEUDO_UNIQUE_FILE_NAME) + QLatin1String(".pdf")));
-        QIcon testIcon2 = provider.icon(QFileInfo(
-            QLatin1String(PSEUDO_UNIQUE_FILE_NAME) + QLatin1String(".png")));
-
+        const QIcon testIcon1 = provider.icon(QFileInfo((PSEUDO_UNIQUE_FILE_NAME + u".pdf").data()));
+        const QIcon testIcon2 = provider.icon(QFileInfo((PSEUDO_UNIQUE_FILE_NAME + u".png").data()));
         return (!testIcon1.isNull() || !testIcon2.isNull());
     }
 
-    class MimeFileIconProvider : public UnifiedFileIconProvider
+    class MimeFileIconProvider final : public UnifiedFileIconProvider
     {
         using QFileIconProvider::icon;
 
         QIcon icon(const QFileInfo &info) const override
         {
-            const QMimeType mimeType = m_db.mimeTypeForFile(info, QMimeDatabase::MatchExtension);
-            QIcon res = QIcon::fromTheme(mimeType.iconName());
-            if (!res.isNull()) {
-                return res;
-            }
+            const QMimeType mimeType = QMimeDatabase().mimeTypeForFile(info, QMimeDatabase::MatchExtension);
 
-            res = QIcon::fromTheme(mimeType.genericIconName());
-            if (!res.isNull()) {
-                return res;
-            }
+            const auto mimeIcon = QIcon::fromTheme(mimeType.iconName());
+            if (!mimeIcon.isNull())
+                return mimeIcon;
+
+            const auto genericIcon = QIcon::fromTheme(mimeType.genericIconName());
+            if (!genericIcon.isNull())
+                return genericIcon;
 
             return UnifiedFileIconProvider::icon(info);
         }
-
-    private:
-        QMimeDatabase m_db;
     };
 #endif // Q_OS_WIN
 }
 
 TorrentContentModel::TorrentContentModel(QObject *parent)
     : QAbstractItemModel(parent)
-    , m_rootItem(new TorrentContentModelFolder(QList<QVariant>({ tr("Name"), tr("Size"), tr("Progress"), tr("Download Priority"), tr("Remaining"), tr("Availability") })))
-{
+    , m_rootItem {new TorrentContentModelFolder(QList<QString>({ tr("Name"), tr("Total Size"), tr("Progress"), tr("Download Priority"), tr("Remaining"), tr("Availability") }))}
 #if defined(Q_OS_WIN)
-    m_fileIconProvider = new WinShellFileIconProvider();
-#elif defined(Q_OS_MAC)
-    m_fileIconProvider = new MacFileIconProvider();
+    , m_fileIconProvider {new QFileIconProvider}
+#elif defined(Q_OS_MACOS)
+    , m_fileIconProvider {new MacFileIconProvider}
 #else
-    static bool doesBuiltInProviderWork = doesQFileIconProviderWork();
-    m_fileIconProvider = doesBuiltInProviderWork ? new QFileIconProvider() : new MimeFileIconProvider();
+    , m_fileIconProvider {doesQFileIconProviderWork() ? new QFileIconProvider : new MimeFileIconProvider}
 #endif
+{
+    m_fileIconProvider->setOptions(QFileIconProvider::DontUseCustomDirectoryIcons);
 }
 
 TorrentContentModel::~TorrentContentModel()
@@ -220,112 +185,162 @@ TorrentContentModel::~TorrentContentModel()
     delete m_rootItem;
 }
 
-void TorrentContentModel::updateFilesProgress(const QVector<qreal> &fp)
+void TorrentContentModel::updateFilesProgress()
 {
-    Q_ASSERT(m_filesIndex.size() == fp.size());
-    // XXX: Why is this necessary?
-    if (m_filesIndex.size() != fp.size()) return;
+    Q_ASSERT(m_contentHandler && m_contentHandler->hasMetadata());
 
-    emit layoutAboutToBeChanged();
-    for (int i = 0; i < fp.size(); ++i)
-        m_filesIndex[i]->setProgress(fp[i]);
+    const QList<qreal> &filesProgress = m_contentHandler->filesProgress();
+    Q_ASSERT(m_filesIndex.size() == filesProgress.size());
+    // XXX: Why is this necessary?
+    if (m_filesIndex.size() != filesProgress.size()) [[unlikely]]
+        return;
+
+    for (qsizetype i = 0; i < filesProgress.size(); ++i)
+        m_filesIndex[i]->setProgress(filesProgress[i]);
     // Update folders progress in the tree
     m_rootItem->recalculateProgress();
     m_rootItem->recalculateAvailability();
-    emit dataChanged(index(0, 0), index(rowCount(), columnCount()));
 }
 
-void TorrentContentModel::updateFilesPriorities(const QVector<int> &fprio)
+void TorrentContentModel::updateFilesPriorities()
 {
+    Q_ASSERT(m_contentHandler && m_contentHandler->hasMetadata());
+
+    const QList<BitTorrent::DownloadPriority> fprio = m_contentHandler->filePriorities();
     Q_ASSERT(m_filesIndex.size() == fprio.size());
     // XXX: Why is this necessary?
     if (m_filesIndex.size() != fprio.size())
         return;
 
-    emit layoutAboutToBeChanged();
-    for (int i = 0; i < fprio.size(); ++i)
-        m_filesIndex[i]->setPriority(fprio[i]);
-    emit dataChanged(index(0, 0), index(rowCount(), columnCount()));
+    for (qsizetype i = 0; i < fprio.size(); ++i)
+        m_filesIndex[i]->setPriority(static_cast<BitTorrent::DownloadPriority>(fprio[i]));
 }
 
-void TorrentContentModel::updateFilesAvailability(const QVector<qreal> &fa)
+void TorrentContentModel::updateFilesAvailability()
 {
-    Q_ASSERT(m_filesIndex.size() == fa.size());
-    // XXX: Why is this necessary?
-    if (m_filesIndex.size() != fa.size()) return;
+    Q_ASSERT(m_contentHandler && m_contentHandler->hasMetadata());
 
-    emit layoutAboutToBeChanged();
-    for (int i = 0; i < fa.size(); ++i)
-        m_filesIndex[i]->setAvailability(fa[i]);
+    m_contentHandler->fetchAvailableFileFractions().then(this
+            , [this, handler = QPointer(m_contentHandler)](const QList<qreal> &availableFileFractions)
+    {
+        if (!m_contentHandler || (m_contentHandler != handler))
+            return;
+
+        for (qsizetype i = 0; i < m_filesIndex.size(); ++i)
+            m_filesIndex[i]->setAvailability(availableFileFractions.value(i, 0));
+        // Update folders progress in the tree
+        m_rootItem->recalculateProgress();
+    });
+}
+
+bool TorrentContentModel::setItemPriority(const QModelIndex &index, BitTorrent::DownloadPriority priority)
+{
+    Q_ASSERT(index.isValid());
+
+    auto *item = static_cast<TorrentContentModelItem *>(index.internalPointer());
+    const BitTorrent::DownloadPriority currentPriority = item->priority();
+    if (currentPriority == priority)
+        return false;
+
+    item->setPriority(priority);
+    m_contentHandler->prioritizeFiles(getFilePriorities());
+
     // Update folders progress in the tree
     m_rootItem->recalculateProgress();
-    emit dataChanged(index(0, 0), index(rowCount(), columnCount()));
+    m_rootItem->recalculateAvailability();
+
+    const QList<ColumnInterval> columns =
+    {
+        {TorrentContentModelItem::COL_NAME, TorrentContentModelItem::COL_NAME},
+        {TorrentContentModelItem::COL_PROGRESS, TorrentContentModelItem::COL_AVAILABILITY}
+    };
+    notifySubtreeUpdated(index, columns);
+
+    return true;
 }
 
-QVector<int> TorrentContentModel::getFilePriorities() const
+QList<BitTorrent::DownloadPriority> TorrentContentModel::getFilePriorities() const
 {
-    QVector<int> prio;
+    QList<BitTorrent::DownloadPriority> prio;
     prio.reserve(m_filesIndex.size());
-    foreach (const TorrentContentModelFile *file, m_filesIndex)
+    for (const TorrentContentModelFile *file : asConst(m_filesIndex))
         prio.push_back(file->priority());
     return prio;
 }
 
-bool TorrentContentModel::allFiltered() const
+int TorrentContentModel::columnCount([[maybe_unused]] const QModelIndex &parent) const
 {
-    foreach (const TorrentContentModelFile *fileItem, m_filesIndex)
-        if (fileItem->priority() != prio::IGNORED)
-            return false;
-    return true;
+    return TorrentContentModelItem::NB_COL;
 }
 
-int TorrentContentModel::columnCount(const QModelIndex &parent) const
-{
-    if (parent.isValid())
-        return static_cast<TorrentContentModelItem*>(parent.internalPointer())->columnCount();
-    else
-        return m_rootItem->columnCount();
-}
-
-bool TorrentContentModel::setData(const QModelIndex &index, const QVariant &value, int role)
+bool TorrentContentModel::setData(const QModelIndex &index, const QVariant &value, const int role)
 {
     if (!index.isValid())
         return false;
 
-    if ((index.column() == TorrentContentModelItem::COL_NAME) && (role == Qt::CheckStateRole)) {
-        TorrentContentModelItem *item = static_cast<TorrentContentModelItem*>(index.internalPointer());
-        qDebug("setData(%s, %d", qUtf8Printable(item->name()), value.toInt());
-        if (item->priority() != value.toInt()) {
-            if (value.toInt() == Qt::PartiallyChecked)
-                item->setPriority(prio::MIXED);
-            else if (value.toInt() == Qt::Unchecked)
-                item->setPriority(prio::IGNORED);
-            else
-                item->setPriority(prio::NORMAL);
-            // Update folders progress in the tree
-            m_rootItem->recalculateProgress();
-            m_rootItem->recalculateAvailability();
-            emit dataChanged(this->index(0, 0), this->index(rowCount() - 1, columnCount() - 1));
-            emit filteredFilesChanged();
-        }
-        return true;
+    if ((index.column() == TorrentContentModelItem::COL_NAME) && (role == Qt::CheckStateRole))
+    {
+        const auto checkState = static_cast<Qt::CheckState>(value.toInt());
+        const BitTorrent::DownloadPriority newPrio = (checkState == Qt::PartiallyChecked)
+            ? BitTorrent::DownloadPriority::Mixed
+            : ((checkState == Qt::Unchecked)
+                ? BitTorrent::DownloadPriority::Ignored
+                : BitTorrent::DownloadPriority::Normal);
+
+        return setItemPriority(index, newPrio);
     }
 
-    if (role == Qt::EditRole) {
-        Q_ASSERT(index.isValid());
-        TorrentContentModelItem *item = static_cast<TorrentContentModelItem*>(index.internalPointer());
-        switch (index.column()) {
+    if (role == Qt::EditRole)
+    {
+        auto *item = static_cast<TorrentContentModelItem *>(index.internalPointer());
+
+        switch (index.column())
+        {
         case TorrentContentModelItem::COL_NAME:
-            item->setName(value.toString());
+            {
+                const QString currentName = item->name();
+                const QString newName = value.toString().trimmed();
+
+                if (currentName != newName)
+                {
+                    if (!Utils::Fs::isValidFileName(newName))
+                    {
+                        emit renameFailed(tr("The name is invalid: \"%1\"").arg(newName));
+                        return false;
+                    }
+
+                    try
+                    {
+                        const Path parentPath = getItemPath(index.parent());
+                        const Path oldPath = parentPath / Path(currentName);
+                        const Path newPath = parentPath / Path(newName);
+
+                        if (item->itemType() == TorrentContentModelItem::FileType)
+                            m_contentHandler->renameFile(oldPath, newPath);
+                        else
+                            m_contentHandler->renameFolder(oldPath, newPath);
+                    }
+                    catch (const RuntimeError &error)
+                    {
+                        emit renameFailed(error.message());
+                        return false;
+                    }
+
+                    return true;
+                }
+            }
             break;
+
         case TorrentContentModelItem::COL_PRIO:
-            item->setPriority(value.toInt());
+            {
+                const auto newPrio = static_cast<BitTorrent::DownloadPriority>(value.toInt());
+                return setItemPriority(index, newPrio);
+            }
             break;
+
         default:
-            return false;
+            break;
         }
-        emit dataChanged(index, index);
-        return true;
     }
 
     return false;
@@ -333,180 +348,570 @@ bool TorrentContentModel::setData(const QModelIndex &index, const QVariant &valu
 
 TorrentContentModelItem::ItemType TorrentContentModel::itemType(const QModelIndex &index) const
 {
-    return static_cast<const TorrentContentModelItem*>(index.internalPointer())->itemType();
+    if (!index.isValid())
+        return TorrentContentModelItem::FolderType;
+
+    return static_cast<const TorrentContentModelItem *>(index.internalPointer())->itemType();
 }
 
-int TorrentContentModel::getFileIndex(const QModelIndex &index)
+int TorrentContentModel::getFileIndex(const QModelIndex &index) const
 {
-    TorrentContentModelItem *item = static_cast<TorrentContentModelItem*>(index.internalPointer());
+    auto *item = static_cast<TorrentContentModelItem *>(index.internalPointer());
     if (item->itemType() == TorrentContentModelItem::FileType)
-        return static_cast<TorrentContentModelFile*>(item)->fileIndex();
+        return static_cast<TorrentContentModelFile *>(item)->fileIndex();
 
-    Q_ASSERT(item->itemType() == TorrentContentModelItem::FileType);
     return -1;
 }
 
-QVariant TorrentContentModel::data(const QModelIndex& index, int role) const
+QSet<int> TorrentContentModel::getFileIndexes(const QModelIndex &itemIndex) const
+{
+    const auto *item = static_cast<TorrentContentModelItem *>(itemIndex.internalPointer());
+    if (item->itemType() == TorrentContentModelItem::FileType)
+        return {static_cast<const TorrentContentModelFile *>(item)->fileIndex()};
+
+    QSet<int> fileIndexes;
+    const int numRows = rowCount(itemIndex);
+    for (int row = 0; row < numRows; ++row)
+    {
+        const QModelIndex childIndex = index(row, itemIndex.column(), itemIndex);
+        fileIndexes.unite(getFileIndexes(childIndex));
+    }
+
+    return fileIndexes;
+}
+
+Path TorrentContentModel::getItemPath(const QModelIndex &index) const
+{
+    Path path;
+    for (QModelIndex i = index; i.isValid(); i = i.parent())
+        path = Path(i.data().toString()) / path;
+    return path;
+}
+
+QVariant TorrentContentModel::data(const QModelIndex &index, const int role) const
 {
     if (!index.isValid())
-        return QVariant();
+        return {};
 
-    TorrentContentModelItem *item = static_cast<TorrentContentModelItem*>(index.internalPointer());
+    auto *item = static_cast<TorrentContentModelItem *>(index.internalPointer());
 
-    if ((index.column() == TorrentContentModelItem::COL_NAME) && (role == Qt::DecorationRole)) {
+    switch (role)
+    {
+    case Qt::DecorationRole:
+        if (index.column() != TorrentContentModelItem::COL_NAME)
+            return {};
+
         if (item->itemType() == TorrentContentModelItem::FolderType)
-            return getDirectoryIcon();
-        else
-            return m_fileIconProvider->icon(QFileInfo(item->name()));
-    }
+            return m_fileIconProvider->icon(QFileIconProvider::Folder);
 
-    if ((index.column() == TorrentContentModelItem::COL_NAME) && (role == Qt::CheckStateRole)) {
-        if (item->data(TorrentContentModelItem::COL_PRIO).toInt() == prio::IGNORED)
+        return m_fileIconProvider->icon(QFileInfo(item->name()));
+
+    case Qt::CheckStateRole:
+        if (index.column() != TorrentContentModelItem::COL_NAME)
+            return {};
+
+        if (item->priority() == BitTorrent::DownloadPriority::Ignored)
             return Qt::Unchecked;
-        if (item->data(TorrentContentModelItem::COL_PRIO).toInt() == prio::MIXED)
-            return Qt::PartiallyChecked;
+
+        if (item->priority() == BitTorrent::DownloadPriority::Mixed)
+        {
+            Q_ASSERT(item->itemType() == TorrentContentModelItem::FolderType);
+
+            const auto *folder = static_cast<TorrentContentModelFolder *>(item);
+            const auto childItems = folder->children();
+            const bool hasIgnored = std::ranges::any_of(childItems
+                         , [](const TorrentContentModelItem *childItem)
+            {
+                const auto prio = childItem->priority();
+                return ((prio == BitTorrent::DownloadPriority::Ignored)
+                    || (prio == BitTorrent::DownloadPriority::Mixed));
+            });
+
+            return hasIgnored ? Qt::PartiallyChecked : Qt::Checked;
+        }
+
         return Qt::Checked;
+
+    case Qt::TextAlignmentRole:
+        if ((index.column() == TorrentContentModelItem::COL_SIZE)
+            || (index.column() == TorrentContentModelItem::COL_REMAINING))
+        {
+            return QVariant {Qt::AlignRight | Qt::AlignVCenter};
+        }
+
+        return {};
+
+    case Qt::DisplayRole:
+    case Qt::ToolTipRole:
+        return item->displayData(index.column());
+
+    case Roles::UnderlyingDataRole:
+        return item->underlyingData(index.column());
+
+    default:
+        break;
     }
 
-    if (role == Qt::DisplayRole)
-        return item->data(index.column());
-
-    return QVariant();
+    return {};
 }
 
 Qt::ItemFlags TorrentContentModel::flags(const QModelIndex &index) const
 {
     if (!index.isValid())
-        return 0;
+        return Qt::NoItemFlags;
 
+    Qt::ItemFlags flags {Qt::ItemIsDragEnabled | Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable};
     if (itemType(index) == TorrentContentModelItem::FolderType)
-        return Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable | Qt::ItemIsTristate;
+        flags |= Qt::ItemIsAutoTristate;
+    if (index.column() == TorrentContentModelItem::COL_PRIO)
+        flags |= Qt::ItemIsEditable;
 
-    return Qt::ItemIsEditable | Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable;
+    return flags;
 }
 
 QVariant TorrentContentModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-    if ((orientation == Qt::Horizontal) && (role == Qt::DisplayRole))
-        return m_rootItem->data(section);
+    if (orientation != Qt::Horizontal)
+        return {};
 
-    return QVariant();
+    switch (role)
+    {
+    case Qt::DisplayRole:
+        return m_rootItem->displayData(section);
+
+    case Qt::TextAlignmentRole:
+        if ((section == TorrentContentModelItem::COL_SIZE)
+            || (section == TorrentContentModelItem::COL_REMAINING))
+        {
+            return QVariant {Qt::AlignRight | Qt::AlignVCenter};
+        }
+
+        return {};
+
+    default:
+        return {};
+    }
 }
 
-QModelIndex TorrentContentModel::index(int row, int column, const QModelIndex &parent) const
+QModelIndex TorrentContentModel::index(const int row, const int column, const QModelIndex &parent) const
 {
-    if (parent.isValid() && (parent.column() != 0))
-        return QModelIndex();
+    if (column >= columnCount())
+        return {};
 
-    if (column >= TorrentContentModelItem::NB_COL)
-        return QModelIndex();
-
-    TorrentContentModelFolder *parentItem;
-    if (!parent.isValid())
-        parentItem = m_rootItem;
-    else
-        parentItem = static_cast<TorrentContentModelFolder*>(parent.internalPointer());
+    const TorrentContentModelFolder *parentItem = parent.isValid()
+        ? static_cast<TorrentContentModelFolder *>(parent.internalPointer())
+        : m_rootItem;
     Q_ASSERT(parentItem);
 
     if (row >= parentItem->childCount())
-        return QModelIndex();
+        return {};
 
     TorrentContentModelItem *childItem = parentItem->child(row);
     if (childItem)
         return createIndex(row, column, childItem);
-    return QModelIndex();
+
+    return {};
+}
+
+QModelIndex TorrentContentModel::index(const Path &itemPath) const
+{
+    const TorrentContentModelItem *item = m_itemByPath.value(itemPath);
+    if (!item || (item == m_rootItem))
+        return {};
+
+    const Path parentPath = itemPath.parentPath();
+    return index(item->row(), 0, index(parentPath));
+}
+
+QModelIndex TorrentContentModel::index(const TorrentContentModelItem *item) const
+{
+    if (!item || (item == m_rootItem))
+        return {};
+
+    const TorrentContentModelItem *parentItem = item->parent();
+    return index(item->row(), 0, index(parentItem));
 }
 
 QModelIndex TorrentContentModel::parent(const QModelIndex &index) const
 {
     if (!index.isValid())
-        return QModelIndex();
+        return {};
 
-    TorrentContentModelItem *childItem = static_cast<TorrentContentModelItem*>(index.internalPointer());
-    if (!childItem)
-        return QModelIndex();
+    const auto *item = static_cast<TorrentContentModelItem *>(index.internalPointer());
+    if (!item)
+        return {};
 
-    TorrentContentModelItem *parentItem = childItem->parent();
+    TorrentContentModelItem *parentItem = item->parent();
     if (parentItem == m_rootItem)
-        return QModelIndex();
+        return {};
 
+    // From https://doc.qt.io/qt-6/qabstractitemmodel.html#parent:
+    // A common convention used in models that expose tree data structures is that only items
+    // in the first column have children. For that case, when reimplementing this function in
+    // a subclass the column of the returned QModelIndex would be 0.
     return createIndex(parentItem->row(), 0, parentItem);
 }
 
 int TorrentContentModel::rowCount(const QModelIndex &parent) const
 {
-    if (parent.column() > 0)
-        return 0;
-
-    TorrentContentModelFolder *parentItem;
-    if (!parent.isValid())
-        parentItem = m_rootItem;
-    else
-        parentItem = dynamic_cast<TorrentContentModelFolder*>(static_cast<TorrentContentModelItem*>(parent.internalPointer()));
-
-    return parentItem ? parentItem->childCount() : 0;
+    const TorrentContentModelItem *parentItem = parent.isValid()
+            ? static_cast<TorrentContentModelItem *>(parent.internalPointer())
+            : m_rootItem;
+    return parentItem && (parentItem->itemType() == TorrentContentModelItem::FolderType)
+            ? static_cast<const TorrentContentModelFolder *>(parentItem)->childCount() : 0;
 }
 
-void TorrentContentModel::clear()
+QMimeData *TorrentContentModel::mimeData(const QModelIndexList &indexes) const
 {
-    qDebug("clear called");
+    if (indexes.isEmpty())
+        return nullptr;
+
+    const Path storagePath = contentHandler()->actualStorageLocation();
+
+    QList<QUrl> paths;
+    paths.reserve(indexes.size());
+
+    for (const QModelIndex &index : indexes)
+    {
+        if (!index.isValid())
+            continue;
+        if (index.column() != TorrentContentModelItem::COL_NAME)
+            continue;
+
+        if (itemType(index) == TorrentContentModelItem::FileType)
+        {
+            const int idx = getFileIndex(index);
+            const Path fullPath = storagePath / contentHandler()->actualFilePath(idx);
+            paths.append(QUrl::fromLocalFile(fullPath.data()));
+        }
+        else // folder type
+        {
+            const Path fullPath = storagePath / getItemPath(index);
+            paths.append(QUrl::fromLocalFile(fullPath.data()));
+        }
+    }
+
+    auto *mimeData = new QMimeData; // lifetime will be handled by Qt
+    mimeData->setUrls(paths);
+
+    return mimeData;
+}
+
+QStringList TorrentContentModel::mimeTypes() const
+{
+    return {u"text/uri-list"_s};
+}
+
+void TorrentContentModel::populate()
+{
+    Q_ASSERT(m_contentHandler && m_contentHandler->hasMetadata());
+    if (!m_contentHandler || !m_contentHandler->hasMetadata()) [[unlikely]]
+        return;
+
+    const int filesCount = m_contentHandler->filesCount();
+    m_filesIndex.reserve(filesCount);
+
+    TorrentContentModelFolder *lastParentFolderItem = m_rootItem;
+    // Iterate over files
+    for (int i = 0; i < filesCount; ++i)
+    {
+        const Path filePath = m_contentHandler->filePath(i);
+        const Path parentFolderPath = filePath.parentPath();
+        auto *parentFolderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(parentFolderPath));
+        if (lastParentFolderItem != parentFolderItem)
+        {
+            if (!parentFolderItem)
+                parentFolderItem = populateFolder(parentFolderPath, SuppressInsertRowsNotify);
+
+            lastParentFolderItem = parentFolderItem;
+        }
+
+        // Actually create the file
+        auto *fileItem = new TorrentContentModelFile(filePath.filename(), m_contentHandler->fileSize(i), i);
+        lastParentFolderItem->appendChild(fileItem);
+        m_filesIndex.push_back(fileItem);
+        m_itemByPath.insert(filePath, fileItem);
+    }
+
+    updateFilesProgress();
+    updateFilesPriorities();
+    updateFilesAvailability();
+}
+
+TorrentContentModelFolder *TorrentContentModel::populateFolder(const Path &folderPath, const PopulateFolderFlags flags)
+{
+    Q_ASSERT(!m_itemByPath.contains(folderPath));
+
+    // rebuild the path from the root
+    TorrentContentModelFolder *currentFolderItem = m_rootItem;
+    // for (const QStringView pathPart : pathFolders)
+    for (const Path &currentFolderPath : folderPath)
+    {
+        TorrentContentModelItem *item = m_itemByPath.value(currentFolderPath);
+        Q_ASSERT(!item || (item->itemType() == TorrentContentModelItem::FolderType));
+
+        auto *folderItem = static_cast<TorrentContentModelFolder *>(item);
+        if (!folderItem)
+        {
+            const QString folderName = currentFolderPath.filename();
+            folderItem = new TorrentContentModelFolder(folderName);
+
+            if (flags != SuppressInsertRowsNotify)
+            {
+                const int row = currentFolderItem->childCount();
+                beginInsertRows(index(currentFolderItem), row, row);
+            }
+
+            currentFolderItem->appendChild(folderItem);
+            m_itemByPath.insert(currentFolderPath, folderItem);
+
+            if (flags != SuppressInsertRowsNotify)
+                endInsertRows();
+        }
+
+        currentFolderItem = folderItem;
+    }
+
+    return currentFolderItem;
+}
+
+void TorrentContentModel::removeEmptyBranch(const Path &folderPath)
+{
+    Path currentFolderPath = folderPath;
+    auto *folderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(currentFolderPath));
+    Q_ASSERT(folderItem);
+    if (!folderItem) [[unlikely]]
+        return;
+
+    while ((folderItem != m_rootItem) && (folderItem->childCount() == 0))
+    {
+        TorrentContentModelFolder *parentFolderItem = folderItem->parent();
+        const int row = folderItem->row();
+
+        beginRemoveRows(index(parentFolderItem), row, row);
+        parentFolderItem->removeChild(folderItem);
+        m_itemByPath.remove(currentFolderPath);
+        delete folderItem;
+        endRemoveRows();
+
+        currentFolderPath = currentFolderPath.parentPath();
+        folderItem = parentFolderItem;
+    }
+}
+
+void TorrentContentModel::updateItemByPathMapping(const Path &oldFolderPath, const Path &newFolderPath)
+{
+    m_itemByPath.insert(newFolderPath, m_itemByPath.take(oldFolderPath));
+
+    for (const Path &oldPath : asConst(m_itemByPath.keys()))
+    {
+        if (oldPath.hasAncestor(oldFolderPath, Qt::CaseSensitive))
+        {
+            const Path relativePath = oldFolderPath.relativePathOf(oldPath);
+            m_itemByPath.insert((newFolderPath / relativePath), m_itemByPath.take(oldPath));
+        }
+    }
+}
+
+void TorrentContentModel::onMetadataReceived()
+{
     beginResetModel();
-    m_filesIndex.clear();
-    m_rootItem->deleteAllChildren();
+    populate();
     endResetModel();
 }
 
-void TorrentContentModel::setupModelData(const BitTorrent::TorrentInfo &info)
+void TorrentContentModel::onFileRenamed(const int fileIndex, const Path &oldFilePath)
 {
-    qDebug("setup model data called");
-    const int filesCount = info.filesCount();
-    if (filesCount <= 0)
+    const Path newFilePath = m_contentHandler->filePath(fileIndex);
+    TorrentContentModelFile *fileItem = m_filesIndex.at(fileIndex);
+    fileItem->setName(newFilePath.filename());
+    if (newFilePath.parentPath() == oldFilePath.parentPath())
+    {
+        m_itemByPath.insert(newFilePath, m_itemByPath.take(oldFilePath));
+        const QModelIndex itemIndex = index(newFilePath);
+        emit dataChanged(itemIndex, itemIndex);
+        return;
+    }
+
+    const Path oldParentPath = oldFilePath.parentPath();
+    auto *parentFolderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(oldParentPath));
+    const int fileItemRow = fileItem->row();
+    beginRemoveRows(index(parentFolderItem), fileItemRow, fileItemRow);
+    parentFolderItem->removeChild(fileItem);
+    parentFolderItem->updatePriority();
+    m_itemByPath.remove(oldFilePath);
+    endRemoveRows();
+
+    removeEmptyBranch(oldParentPath);
+
+    const Path newParentFolderPath = newFilePath.parentPath();
+    auto *newParentFolderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(newParentFolderPath));
+    if (!newParentFolderItem)
+        newParentFolderItem = populateFolder(newParentFolderPath);
+
+    const int row = newParentFolderItem->childCount();
+    beginInsertRows(index(newParentFolderItem), row, row);
+    newParentFolderItem->appendChild(fileItem);
+    newParentFolderItem->updatePriority();
+    m_itemByPath.insert(newFilePath, fileItem);
+    endInsertRows();
+}
+
+void TorrentContentModel::onFolderRenamed(const Path &newFolderPath, const Path &oldFolderPath)
+{
+    auto *folderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(oldFolderPath));
+    folderItem->setName(newFolderPath.filename());
+    updateItemByPathMapping(oldFolderPath, newFolderPath);
+
+    const Path oldParentPath = oldFolderPath.parentPath();
+    if (newFolderPath.parentPath() == oldParentPath)
+    {
+        const QModelIndex itemIndex = index(newFolderPath);
+        emit dataChanged(itemIndex, itemIndex);
+        return;
+    }
+
+    auto *parentFolderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(oldParentPath));
+    const int folderItemRow = folderItem->row();
+    beginRemoveRows(index(parentFolderItem), folderItemRow, folderItemRow);
+    parentFolderItem->removeChild(folderItem);
+    parentFolderItem->updatePriority();
+    endRemoveRows();
+
+    removeEmptyBranch(oldParentPath);
+
+    const Path newParentFolderPath = newFolderPath.parentPath();
+    auto *newParentFolderItem = static_cast<TorrentContentModelFolder *>(m_itemByPath.value(newParentFolderPath));
+    if (!newParentFolderItem)
+        newParentFolderItem = populateFolder(newParentFolderPath);
+
+    const int row = newParentFolderItem->childCount();
+    beginInsertRows(index(newParentFolderItem), row, row);
+    newParentFolderItem->appendChild(folderItem);
+    newParentFolderItem->updatePriority();
+    endInsertRows();
+}
+
+void TorrentContentModel::onFolderRenamingFailed(const Path &newFolderPath, const Path &oldFolderPath
+        , const QHash<int, Path> &renamedFiles, const QList<int> &failedFileIndexes)
+{
+    for (const auto &[fileIndex, oldFilePath] : renamedFiles.asKeyValueRange())
+        onFileRenamed(fileIndex, oldFilePath);
+
+    emit renameFailed(tr("Failed to rename folder '%1' to '%2'. There are %n file(s) left in the old folder.", "", failedFileIndexes.size())
+            .arg(oldFolderPath.toString(), newFolderPath.toString()));
+}
+
+void TorrentContentModel::setContentHandler(BitTorrent::TorrentContentHandler *contentHandler)
+{
+    beginResetModel();
+    [[maybe_unused]] const auto modelResetGuard = qScopeGuard([this] { endResetModel(); });
+
+    if (m_contentHandler)
+    {
+        m_contentHandler->disconnect(this);
+        m_filesIndex.clear();
+        m_itemByPath.clear();
+        m_rootItem->deleteAllChildren();
+    }
+
+    m_contentHandler = contentHandler;
+    m_itemByPath.insert(Path(), m_rootItem);
+
+    if (m_contentHandler)
+    {
+        if (m_contentHandler->hasMetadata())
+        {
+            populate();
+        }
+        else
+        {
+            connect(m_contentHandler, &BitTorrent::TorrentContentHandler::metadataReceived
+                    , this, &TorrentContentModel::onMetadataReceived);
+        }
+
+        connect(m_contentHandler, &BitTorrent::TorrentContentHandler::fileRenamed
+                , this, &TorrentContentModel::onFileRenamed);
+        connect(m_contentHandler, &BitTorrent::TorrentContentHandler::folderRenamed
+                , this, &TorrentContentModel::onFolderRenamed);
+        connect(m_contentHandler, &BitTorrent::TorrentContentHandler::folderRenamingFailed
+                , this, &TorrentContentModel::onFolderRenamingFailed);
+    }
+}
+
+BitTorrent::TorrentContentHandler *TorrentContentModel::contentHandler() const
+{
+    return m_contentHandler;
+}
+
+void TorrentContentModel::refresh()
+{
+    if (m_filesIndex.isEmpty())
         return;
 
-    emit layoutAboutToBeChanged();
-    // Initialize files_index array
-    qDebug("Torrent contains %d files", filesCount);
-    m_filesIndex.reserve(filesCount);
+    Q_ASSERT(m_contentHandler && m_contentHandler->hasMetadata());
+    if (!m_contentHandler || !m_contentHandler->hasMetadata()) [[unlikely]]
+        return;
 
-    TorrentContentModelFolder *currentParent;
-    // Iterate over files
-    for (int i = 0; i < filesCount; ++i) {
-        currentParent = m_rootItem;
-        QString path = Utils::Fs::fromNativePath(info.filePath(i));
-        // Iterate of parts of the path to create necessary folders
-        QStringList pathFolders = path.split('/', QString::SkipEmptyParts);
-        pathFolders.removeLast();
-        foreach (const QString &pathPart, pathFolders) {
-            if (pathPart == ".unwanted")
-                continue;
-            TorrentContentModelFolder* newParent = currentParent->childFolderWithName(pathPart);
-            if (!newParent) {
-                newParent = new TorrentContentModelFolder(pathPart, currentParent);
-                currentParent->appendChild(newParent);
-            }
-            currentParent = newParent;
+    updateFilesProgress();
+    updateFilesPriorities();
+    updateFilesAvailability();
+
+    const QList<ColumnInterval> columns =
+    {
+        {TorrentContentModelItem::COL_NAME, TorrentContentModelItem::COL_NAME},
+        {TorrentContentModelItem::COL_PROGRESS, TorrentContentModelItem::COL_AVAILABILITY}
+    };
+    notifySubtreeUpdated(index(0, 0), columns);
+}
+
+void TorrentContentModel::notifySubtreeUpdated(const QModelIndex &index, const QList<ColumnInterval> &columns)
+{
+    // For best performance, `columns` entries should be arranged from left to right
+
+    Q_ASSERT(index.isValid());
+
+    // emit itself
+    for (const ColumnInterval &column : columns)
+        emit dataChanged(index.siblingAtColumn(column.first()), index.siblingAtColumn(column.last()));
+
+    // propagate up the model
+    QModelIndex parentIndex = parent(index);
+    while (parentIndex.isValid())
+    {
+        for (const ColumnInterval &column : columns)
+            emit dataChanged(parentIndex.siblingAtColumn(column.first()), parentIndex.siblingAtColumn(column.last()));
+        parentIndex = parent(parentIndex);
+    }
+
+    // propagate down the model
+    QList<QModelIndex> parentIndexes;
+
+    if (hasChildren(index))
+        parentIndexes.push_back(index);
+
+    while (!parentIndexes.isEmpty())
+    {
+        const QModelIndex parent = parentIndexes.takeLast();
+
+        const int childCount = rowCount(parent);
+        const QModelIndex child = this->index(0, 0, parent);
+
+        // emit this generation
+        for (const ColumnInterval &column : columns)
+        {
+            const QModelIndex childTopLeft = child.siblingAtColumn(column.first());
+            const QModelIndex childBottomRight = child.sibling((childCount - 1), column.last());
+            emit dataChanged(childTopLeft, childBottomRight);
         }
-        // Actually create the file
-        TorrentContentModelFile *fileItem = new TorrentContentModelFile(info.fileName(i), info.fileSize(i), currentParent, i);
-        currentParent->appendChild(fileItem);
-        m_filesIndex.push_back(fileItem);
-    }
-    emit layoutChanged();
-}
 
-void TorrentContentModel::selectAll()
-{
-    for (int i = 0; i < m_rootItem->childCount(); ++i) {
-        TorrentContentModelItem* child = m_rootItem->child(i);
-        if (child->priority() == prio::IGNORED)
-            child->setPriority(prio::NORMAL);
+        // check generations further down
+        parentIndexes.reserve(childCount);
+        for (int i = 0; i < childCount; ++i)
+        {
+            const QModelIndex sibling = child.siblingAtRow(i);
+            if (hasChildren(sibling))
+                parentIndexes.push_back(sibling);
+        }
     }
-    emit dataChanged(index(0, 0), index(rowCount(), columnCount()));
-}
-
-void TorrentContentModel::selectNone()
-{
-    for (int i = 0; i < m_rootItem->childCount(); ++i)
-        m_rootItem->child(i)->setPriority(prio::IGNORED);
-    emit dataChanged(index(0, 0), index(rowCount(), columnCount()));
 }

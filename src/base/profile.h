@@ -27,24 +27,21 @@
  * exception statement from your version.
  */
 
-#ifndef QBT_PROFILE_H
-#define QBT_PROFILE_H
+#pragma once
 
 #include <memory>
 
-#include <QScopedPointer>
 #include <QSettings>
-#include <QString>
 
-class Application;
+#include "base/pathfwd.h"
+
+class QString;
 
 namespace Private
 {
     class Profile;
     class PathConverter;
 }
-
-using SettingsPtr = std::unique_ptr<QSettings>;
 
 enum class SpecialFolder
 {
@@ -57,35 +54,33 @@ enum class SpecialFolder
 class Profile
 {
 public:
-    QString location(SpecialFolder folder) const;
-    SettingsPtr applicationSettings(const QString &name) const;
+    static void initInstance(const Path &rootProfilePath, const QString &configurationName,
+        bool convertPathsToProfileRelative);
+    static void freeInstance();
+    static const Profile *instance();
+
+    Path location(SpecialFolder folder) const;
+    std::unique_ptr<QSettings> applicationSettings(const QString &name) const;
+
+    Path rootPath() const;
+    QString configurationName() const;
 
     /// Returns either default name for configuration file (QCoreApplication::applicationName())
     /// or the value, supplied via parameters
     QString profileName() const;
 
-    QString toPortablePath(const QString &absolutePath) const;
-    QString fromPortablePath(const QString &portablePath) const;
-
-    static const Profile &instance();
+    Path toPortablePath(const Path &absolutePath) const;
+    Path fromPortablePath(const Path &portablePath) const;
 
 private:
-    Profile(Private::Profile *impl, Private::PathConverter *pathConverter);
-    ~Profile();
+    Profile(const Path &rootProfilePath, const QString &configurationName, bool convertPathsToProfileRelative);
+    ~Profile() = default;  // to generate correct call to ProfilePrivate::~ProfileImpl()
 
-    friend class ::Application;
-    static void initialize(const QString &rootProfilePath, const QString &configurationName,
-                                             bool convertPathsToProfileRelative);
-    void ensureDirectoryExists(SpecialFolder folder);
+    void ensureDirectoryExists(SpecialFolder folder) const;
 
-    QScopedPointer<Private::Profile> m_profileImpl;
-    QScopedPointer<Private::PathConverter> m_pathConverterImpl;
+    std::unique_ptr<Private::Profile> m_profileImpl;
+    std::unique_ptr<Private::PathConverter> m_pathConverterImpl;
     static Profile *m_instance;
 };
 
-inline QString specialFolderLocation(SpecialFolder folder)
-{
-    return Profile::instance().location(folder);
-}
-
-#endif // QBT_PROFILE_H
+Path specialFolderLocation(SpecialFolder folder);

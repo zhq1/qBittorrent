@@ -26,8 +26,7 @@
  * exception statement from your version.
  */
 
-#ifndef PEERADDITION_H
-#define PEERADDITION_H
+#pragma once
 
 #include <QDialog>
 #include <QList>
@@ -42,6 +41,7 @@ namespace Ui
 class PeersAdditionDialog : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(PeersAdditionDialog)
 
 public:
     PeersAdditionDialog(QWidget *parent);
@@ -53,10 +53,6 @@ protected slots:
     void validateInput();
 
 private:
-    BitTorrent::PeerAddress parsePeer(QString peer);
-
-    Ui::PeersAdditionDialog *m_ui;
+    Ui::PeersAdditionDialog *m_ui = nullptr;
     QList<BitTorrent::PeerAddress> m_peersList;
 };
-
-#endif // PEERADDITION_H

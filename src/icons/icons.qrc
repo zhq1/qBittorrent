@@ -1,6 +1,29 @@
 <RCC>
     <qresource prefix="/icons">
-        <file>3-state-checkbox.gif</file>
+        <file>application-exit.svg</file>
+        <file>application-rss.svg</file>
+        <file>application-url.svg</file>
+        <file>browser-cookies.svg</file>
+        <file>chart-line.svg</file>
+        <file>checked-completed.svg</file>
+        <file>configure.svg</file>
+        <file>connected.svg</file>
+        <file>dialog-warning.svg</file>
+        <file>directory.svg</file>
+        <file>disconnected.svg</file>
+        <file>download.svg</file>
+        <file>downloading.svg</file>
+        <file>edit-clear.svg</file>
+        <file>edit-copy.svg</file>
+        <file>edit-find.svg</file>
+        <file>edit-rename.svg</file>
+        <file>error.svg</file>
+        <file>fileicon.svg</file>
+        <file>filter-active.svg</file>
+        <file>filter-all.svg</file>
+        <file>filter-inactive.svg</file>
+        <file>filter-stalled.svg</file>
+        <file>firewalled.svg</file>
         <file>flags/ad.svg</file>
         <file>flags/ae.svg</file>
         <file>flags/af.svg</file>
@@ -11,6 +34,7 @@
         <file>flags/ao.svg</file>
         <file>flags/aq.svg</file>
         <file>flags/ar.svg</file>
+        <file>flags/arab.svg</file>
         <file>flags/as.svg</file>
         <file>flags/at.svg</file>
         <file>flags/au.svg</file>
@@ -41,6 +65,7 @@
         <file>flags/ca.svg</file>
         <file>flags/cc.svg</file>
         <file>flags/cd.svg</file>
+        <file>flags/cefta.svg</file>
         <file>flags/cf.svg</file>
         <file>flags/cg.svg</file>
         <file>flags/ch.svg</file>
@@ -50,6 +75,7 @@
         <file>flags/cm.svg</file>
         <file>flags/cn.svg</file>
         <file>flags/co.svg</file>
+        <file>flags/cp.svg</file>
         <file>flags/cr.svg</file>
         <file>flags/cu.svg</file>
         <file>flags/cv.svg</file>
@@ -58,18 +84,24 @@
         <file>flags/cy.svg</file>
         <file>flags/cz.svg</file>
         <file>flags/de.svg</file>
+        <file>flags/dg.svg</file>
         <file>flags/dj.svg</file>
         <file>flags/dk.svg</file>
         <file>flags/dm.svg</file>
         <file>flags/do.svg</file>
         <file>flags/dz.svg</file>
+        <file>flags/eac.svg</file>
         <file>flags/ec.svg</file>
         <file>flags/ee.svg</file>
         <file>flags/eg.svg</file>
         <file>flags/eh.svg</file>
         <file>flags/er.svg</file>
+        <file>flags/es-ct.svg</file>
+        <file>flags/es-ga.svg</file>
+        <file>flags/es-pv.svg</file>
         <file>flags/es.svg</file>
         <file>flags/et.svg</file>
+        <file>flags/eu.svg</file>
         <file>flags/fi.svg</file>
         <file>flags/fj.svg</file>
         <file>flags/fk.svg</file>
@@ -77,6 +109,10 @@
         <file>flags/fo.svg</file>
         <file>flags/fr.svg</file>
         <file>flags/ga.svg</file>
+        <file>flags/gb-eng.svg</file>
+        <file>flags/gb-nir.svg</file>
+        <file>flags/gb-sct.svg</file>
+        <file>flags/gb-wls.svg</file>
         <file>flags/gb.svg</file>
         <file>flags/gd.svg</file>
         <file>flags/ge.svg</file>
@@ -101,6 +137,7 @@
         <file>flags/hr.svg</file>
         <file>flags/ht.svg</file>
         <file>flags/hu.svg</file>
+        <file>flags/ic.svg</file>
         <file>flags/id.svg</file>
         <file>flags/ie.svg</file>
         <file>flags/il.svg</file>
@@ -141,6 +178,7 @@
         <file>flags/mc.svg</file>
         <file>flags/md.svg</file>
         <file>flags/me.svg</file>
+        <file>flags/mf.svg</file>
         <file>flags/mg.svg</file>
         <file>flags/mh.svg</file>
         <file>flags/mk.svg</file>
@@ -173,6 +211,7 @@
         <file>flags/nz.svg</file>
         <file>flags/om.svg</file>
         <file>flags/pa.svg</file>
+        <file>flags/pc.svg</file>
         <file>flags/pe.svg</file>
         <file>flags/pf.svg</file>
         <file>flags/pg.svg</file>
@@ -198,6 +237,9 @@
         <file>flags/sd.svg</file>
         <file>flags/se.svg</file>
         <file>flags/sg.svg</file>
+        <file>flags/sh-ac.svg</file>
+        <file>flags/sh-hl.svg</file>
+        <file>flags/sh-ta.svg</file>
         <file>flags/sh.svg</file>
         <file>flags/si.svg</file>
         <file>flags/sj.svg</file>
@@ -232,6 +274,7 @@
         <file>flags/ua.svg</file>
         <file>flags/ug.svg</file>
         <file>flags/um.svg</file>
+        <file>flags/un.svg</file>
         <file>flags/us.svg</file>
         <file>flags/uy.svg</file>
         <file>flags/uz.svg</file>
@@ -244,143 +287,84 @@
         <file>flags/vu.svg</file>
         <file>flags/wf.svg</file>
         <file>flags/ws.svg</file>
+        <file>flags/xk.svg</file>
+        <file>flags/xx.svg</file>
         <file>flags/ye.svg</file>
         <file>flags/yt.svg</file>
         <file>flags/za.svg</file>
         <file>flags/zm.svg</file>
         <file>flags/zw.svg</file>
-        <file>L.gif</file>
-        <file>loading.png</file>
-        <file>qbt-theme/application-exit.png</file>
-        <file>qbt-theme/application-rss+xml.png</file>
-        <file>qbt-theme/application-x-mswinurl.png</file>
-        <file>qbt-theme/checked.png</file>
-        <file>qbt-theme/configure.png</file>
-        <file>qbt-theme/dialog-cancel.png</file>
-        <file>qbt-theme/dialog-information.png</file>
-        <file>qbt-theme/dialog-warning.png</file>
-        <file>qbt-theme/document-edit-verify.png</file>
-        <file>qbt-theme/document-edit.png</file>
-        <file>qbt-theme/document-encrypt.png</file>
-        <file>qbt-theme/document-import.png</file>
-        <file>qbt-theme/document-new.png</file>
-        <file>qbt-theme/document-properties.png</file>
-        <file>qbt-theme/document-save.png</file>
-        <file>qbt-theme/download.png</file>
-        <file>qbt-theme/edit-clear-history.png</file>
-        <file>qbt-theme/edit-clear.png</file>
-        <file>qbt-theme/edit-copy.png</file>
-        <file>qbt-theme/edit-cut.png</file>
-        <file>qbt-theme/edit-delete.png</file>
-        <file>qbt-theme/edit-find-user.png</file>
-        <file>qbt-theme/edit-find.png</file>
-        <file>qbt-theme/edit-paste.png</file>
-        <file>qbt-theme/edit-rename.png</file>
-        <file>qbt-theme/folder-documents.png</file>
-        <file>qbt-theme/folder-download.png</file>
-        <file>qbt-theme/folder-new.png</file>
-        <file>qbt-theme/folder-remote.png</file>
-        <file>qbt-theme/gear.png</file>
-        <file>qbt-theme/gear32.png</file>
-        <file>qbt-theme/go-bottom.png</file>
-        <file>qbt-theme/go-down.png</file>
-        <file>qbt-theme/go-top.png</file>
-        <file>qbt-theme/go-up.png</file>
-        <file>qbt-theme/help-about.png</file>
-        <file>qbt-theme/help-contents.png</file>
-        <file>qbt-theme/inode-directory.png</file>
-        <file>qbt-theme/insert-link.png</file>
-        <file>qbt-theme/kt-magnet.png</file>
-        <file>qbt-theme/kt-set-max-download-speed.png</file>
-        <file>qbt-theme/kt-set-max-upload-speed.png</file>
-        <file>qbt-theme/list-add.png</file>
-        <file>qbt-theme/list-remove.png</file>
-        <file>qbt-theme/mail-folder-inbox.png</file>
-        <file>qbt-theme/mail-mark-read.png</file>
-        <file>qbt-theme/media-playback-pause.png</file>
-        <file>qbt-theme/media-playback-start.png</file>
-        <file>qbt-theme/media-seek-forward.png</file>
-        <file>qbt-theme/network-server.png</file>
-        <file>qbt-theme/network-wired.png</file>
-        <file>qbt-theme/object-locked.png</file>
-        <file>qbt-theme/office-chart-line.png</file>
-        <file>qbt-theme/preferences-desktop.png</file>
-        <file>qbt-theme/preferences-other.png</file>
-        <file>qbt-theme/preferences-system-network.png</file>
-        <file>qbt-theme/preferences-web-browser-cookies.png</file>
-        <file>qbt-theme/rss-config.png</file>
-        <file>qbt-theme/security-high.png</file>
-        <file>qbt-theme/security-low.png</file>
-        <file>qbt-theme/services.png</file>
-        <file>qbt-theme/speedometer.png</file>
-        <file>qbt-theme/system-log-out.png</file>
-        <file>qbt-theme/tab-close.png</file>
-        <file>qbt-theme/task-attention.png</file>
-        <file>qbt-theme/task-complete.png</file>
-        <file>qbt-theme/task-ongoing.png</file>
-        <file>qbt-theme/task-reject.png</file>
-        <file>qbt-theme/text-plain.png</file>
-        <file>qbt-theme/tools-report-bug.png</file>
-        <file>qbt-theme/unavailable.png</file>
-        <file>qbt-theme/user-group-delete.png</file>
-        <file>qbt-theme/user-group-new.png</file>
-        <file>qbt-theme/view-calendar-journal.png</file>
-        <file>qbt-theme/view-categories.png</file>
-        <file>qbt-theme/view-filter.png</file>
-        <file>qbt-theme/view-preview.png</file>
-        <file>qbt-theme/view-refresh.png</file>
-        <file>qbt-theme/view-statistics.png</file>
-        <file>qbt-theme/wallet-open.png</file>
-        <file>qbt-theme/webui.png</file>
-        <file>skin/arrow-right.gif</file>
-        <file>skin/bg-dropdown.gif</file>
-        <file>skin/bg-handle-horizontal.gif</file>
-        <file>skin/bg-header.gif</file>
-        <file>skin/bg-panel-header.gif</file>
-        <file>skin/checking.png</file>
-        <file>skin/collapse-expand.gif</file>
-        <file>skin/completed.png</file>
-        <file>skin/connected.png</file>
-        <file>skin/disconnected.png</file>
-        <file>skin/dock-tabs.gif</file>
-        <file>skin/download.png</file>
-        <file>skin/downloading.png</file>
-        <file>skin/error.png</file>
-        <file>skin/filteractive.png</file>
-        <file>skin/filterall.png</file>
-        <file>skin/filterinactive.png</file>
-        <file>skin/firewalled.png</file>
-        <file>skin/handle-icon-horizontal.gif</file>
-        <file>skin/handle-icon.gif</file>
-        <file>skin/knob.gif</file>
-        <file>skin/logo-blank.gif</file>
-        <file>skin/logo.gif</file>
-        <file>skin/logo2.gif</file>
-        <file>skin/mascot.png</file>
-        <file>skin/paused.png</file>
-        <file>skin/qbittorrent-tray.svg</file>
-        <file>skin/qbittorrent-tray-dark.svg</file>
-        <file>skin/qbittorrent-tray-light.svg</file>
-        <file>skin/qbittorrent32.png</file>
-        <file>skin/queued.png</file>
-        <file>skin/ratio.png</file>
-        <file>skin/resumed.png</file>
-        <file>skin/seeding.png</file>
-        <file>skin/slider-area.gif</file>
-        <file>skin/spacer.gif</file>
-        <file>skin/spinner-placeholder.gif</file>
-        <file>skin/spinner.gif</file>
-        <file>skin/splash.png</file>
-        <file>skin/stalledDL.png</file>
-        <file>skin/stalledUP.png</file>
-        <file>skin/tabs.gif</file>
-        <file>skin/toolbox-divider.gif</file>
-        <file>skin/toolbox-divider2.gif</file>
-        <file>skin/uploading.png</file>
-        <file>slow.png</file>
-        <file>slow_off.png</file>
-        <file>sphere.png</file>
-        <file>sphere2.png</file>
-        <file>url.png</file>
+        <file>folder-documents.svg</file>
+        <file>folder-new.svg</file>
+        <file>folder-remote.svg</file>
+        <file>force-recheck.svg</file>
+        <file>go-bottom.svg</file>
+        <file>go-down.svg</file>
+        <file>go-top.svg</file>
+        <file>go-up.svg</file>
+        <file>hash.svg</file>
+        <file>help-about.svg</file>
+        <file>help-contents.svg</file>
+        <file>insert-link.svg</file>
+        <file>ip-blocked.svg</file>
+        <file>list-add.svg</file>
+        <file>list-remove.svg</file>
+        <file>loading.svg</file>
+        <file>mail-inbox.svg</file>
+        <file>mascot.png</file>
+        <file>name.svg</file>
+        <file>network-connect.svg</file>
+        <file>network-server.svg</file>
+        <file>object-locked.svg</file>
+        <file>pause-session.svg</file>
+        <file>paused.svg</file>
+        <file>peers-add.svg</file>
+        <file>peers-remove.svg</file>
+        <file>peers.svg</file>
+        <file>plugins.svg</file>
+        <file>preferences-advanced.svg</file>
+        <file>preferences-bittorrent.svg</file>
+        <file>preferences-desktop.svg</file>
+        <file>preferences-webui.svg</file>
+        <file>qbittorrent-tray.svg</file>
+        <file>qbittorrent.ico</file>
+        <file>qbittorrent_file.ico</file>
+        <file>queued.svg</file>
+        <file>ratio.svg</file>
+        <file>reannounce.svg</file>
+        <file>rss_read_article.svg</file>
+        <file>rss_unread_article.svg</file>
+        <file>security-high.svg</file>
+        <file>security-low.svg</file>
+        <file>set-location.svg</file>
+        <file>slow.svg</file>
+        <file>slow_off.svg</file>
+        <file>speedometer.svg</file>
+        <file>splash.png</file>
+        <file>stalledDL.svg</file>
+        <file>stalledUP.svg</file>
+        <file>stopped.svg</file>
+        <file>system-log-out.svg</file>
+        <file>tags.svg</file>
+        <file>task-complete.svg</file>
+        <file>task-reject.svg</file>
+        <file>torrent-creator.svg</file>
+        <file>torrent-magnet.svg</file>
+        <file>torrent-start-forced.svg</file>
+        <file>torrent-start.svg</file>
+        <file>torrent-stop.svg</file>
+        <file>tracker-error.svg</file>
+        <file>tracker-warning.svg</file>
+        <file>trackerless.svg</file>
+        <file>trackers.svg</file>
+        <file>upload.svg</file>
+        <file>view-categories.svg</file>
+        <file>view-preview.svg</file>
+        <file>view-refresh.svg</file>
+        <file>view-statistics.svg</file>
+        <file>wallet-open.svg</file>
+        <file alias="qbittorrent.svg">qbittorrent-tray.svg</file>
+        <file alias="qbittorrent-tray-mono.svg">qbittorrent-tray-light.svg</file>
+        <file alias="dark/qbittorrent-tray-mono.svg">qbittorrent-tray-dark.svg</file>
     </qresource>
 </RCC>

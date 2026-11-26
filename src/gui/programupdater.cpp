@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2021  Mike Tzou (Chocobo1)
  * Copyright (C) 2010  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -28,144 +29,133 @@
 
 #include "programupdater.h"
 
+#include <algorithm>
+
+#include <libtorrent/version.hpp>
+
+#include <QtCore/qconfig.h>
+#include <QtSystemDetection>
 #include <QDebug>
 #include <QDesktopServices>
+#include <QJsonDocument>
+#include <QJsonValue>
 #include <QRegularExpression>
-#include <QStringList>
 #include <QXmlStreamReader>
 
-#include "base/net/downloadhandler.h"
+#include "base/global.h"
+#include "base/logger.h"
 #include "base/net/downloadmanager.h"
-#include "base/utils/fs.h"
+#include "base/preferences.h"
+#include "base/version.h"
 
 namespace
 {
-    const QString RSS_URL {QStringLiteral("https://www.fosshub.com/software/feedqBittorent")};
+    bool isVersionMoreRecent(const ProgramUpdater::Version &remoteVersion)
+    {
+        if (!remoteVersion.isValid())
+            return false;
 
-#ifdef Q_OS_MAC
-    const QString OS_TYPE {QStringLiteral("Mac OS X")};
-#elif defined(Q_OS_WIN) && (defined(__x86_64__) || defined(_M_X64))
-    const QString OS_TYPE {QStringLiteral("Windows x64")};
-#else
-    const QString OS_TYPE {QStringLiteral("Windows")};
-#endif
-
-    QString getStringValue(QXmlStreamReader &xml);
-}
-
-ProgramUpdater::ProgramUpdater(QObject *parent, bool invokedByUser)
-    : QObject(parent)
-    , m_invokedByUser(invokedByUser)
-{
+        const ProgramUpdater::Version currentVersion {QBT_VERSION_MAJOR, QBT_VERSION_MINOR, QBT_VERSION_BUGFIX, QBT_VERSION_BUILD};
+        if (remoteVersion == currentVersion)
+        {
+            const bool isDevVersion = QStringLiteral(QBT_VERSION_STATUS).contains(
+                QRegularExpression(u"(alpha|beta|rc)"_s));
+            if (isDevVersion)
+                return true;
+        }
+        return (remoteVersion > currentVersion);
+    }
 }
 
 void ProgramUpdater::checkForUpdates()
 {
     // Don't change this User-Agent. In case our updater goes haywire,
     // the filehost can identify it and contact us.
-    Net::DownloadHandler *handler = Net::DownloadManager::instance()->download(
-                Net::DownloadRequest(RSS_URL).userAgent("qBittorrent/" QBT_VERSION_2 " ProgramUpdater (www.qbittorrent.org)"));
-    connect(handler, static_cast<void (Net::DownloadHandler::*)(const QString &, const QByteArray &)>(&Net::DownloadHandler::downloadFinished)
-            , this, &ProgramUpdater::rssDownloadFinished);
-    connect(handler, &Net::DownloadHandler::downloadFailed, this, &ProgramUpdater::rssDownloadFailed);
-}
+    const auto USER_AGENT = QStringLiteral("qBittorrent/" QBT_VERSION_2 " ProgramUpdater (www.qbittorrent.org)");
+    const auto QBT_MAIN_URL = u"https://www.qbittorrent.org/versions.json"_s;
+    const auto QBT_BACKUP_URL = u"https://qbittorrent.github.io/qBittorrent-website/versions.json"_s;
 
-void ProgramUpdater::rssDownloadFinished(const QString &url, const QByteArray &data)
-{
-    Q_UNUSED(url);
+    Net::DownloadManager *netManager = Net::DownloadManager::instance();
+    const bool useProxy = Preferences::instance()->useProxyForGeneralPurposes();
 
-    qDebug("Finished downloading the new qBittorrent updates RSS");
-    QString version;
-
-    QXmlStreamReader xml(data);
-    bool inItem = false;
-    QString updateLink;
-    QString type;
-
-    while (!xml.atEnd()) {
-        xml.readNext();
-
-        if (xml.isStartElement()) {
-            if (xml.name() == "item")
-                inItem = true;
-            else if (inItem && xml.name() == "link")
-                updateLink = getStringValue(xml);
-            else if (inItem && xml.name() == "type")
-                type = getStringValue(xml);
-            else if (inItem && xml.name() == "version")
-                version = getStringValue(xml);
-        }
-        else if (xml.isEndElement()) {
-            if (inItem && xml.name() == "item") {
-                if (type.compare(OS_TYPE, Qt::CaseInsensitive) == 0) {
-                    qDebug("The last update available is %s", qUtf8Printable(version));
-                    if (!version.isEmpty()) {
-                        qDebug("Detected version is %s", qUtf8Printable(version));
-                        if (isVersionMoreRecent(version))
-                            m_updateUrl = updateLink;
-                    }
-                    break;
-                }
-
-                inItem = false;
-                updateLink.clear();
-                type.clear();
-                version.clear();
-            }
-        }
-    }
-
-    emit updateCheckFinished(!m_updateUrl.isEmpty(), version, m_invokedByUser);
-}
-
-void ProgramUpdater::rssDownloadFailed(const QString &url, const QString &error)
-{
-    Q_UNUSED(url);
-
-    qDebug() << "Downloading the new qBittorrent updates RSS failed:" << error;
-    emit updateCheckFinished(false, QString(), m_invokedByUser);
-}
-
-void ProgramUpdater::updateProgram()
-{
-    Q_ASSERT(!m_updateUrl.isEmpty());
-    QDesktopServices::openUrl(m_updateUrl);
-    return;
-}
-
-bool ProgramUpdater::isVersionMoreRecent(const QString &remoteVersion) const
-{
-    const QRegularExpressionMatch regVerMatch = QRegularExpression("([0-9.]+)").match(QBT_VERSION);
-    if (regVerMatch.hasMatch()) {
-        QString localVersion = regVerMatch.captured(1);
-        qDebug() << Q_FUNC_INFO << "local version:" << localVersion << "/" << QBT_VERSION;
-        QStringList remoteParts = remoteVersion.split('.');
-        QStringList localParts = localVersion.split('.');
-        for (int i = 0; i<qMin(remoteParts.size(), localParts.size()); ++i) {
-            if (remoteParts[i].toInt() > localParts[i].toInt())
-                return true;
-            if (remoteParts[i].toInt() < localParts[i].toInt())
-                return false;
-        }
-        // Compared parts were equal, if remote version is longer, then it's more recent (2.9.2.1 > 2.9.2)
-        if (remoteParts.size() > localParts.size())
-            return true;
-        // versions are equal, check if the local version is a development release, in which case it is older (2.9.2beta < 2.9.2)
-        const QRegularExpressionMatch regDevelMatch = QRegularExpression("(alpha|beta|rc)").match(QBT_VERSION);
-        if (regDevelMatch.hasMatch())
-            return true;
-    }
-    return false;
-}
-
-namespace
-{
-    QString getStringValue(QXmlStreamReader &xml)
+    m_pendingRequestCount = 2;
+    // don't use the custom user agent for the following requests, disguise as a normal browser instead
+    netManager->download(Net::DownloadRequest(QBT_MAIN_URL), useProxy, this, [this](const Net::DownloadResult &result)
     {
-        xml.readNext();
-        if (xml.isCharacters() && !xml.isWhitespace())
-            return xml.text().toString();
+        fallbackDownloadFinished(result, m_qbtMainVersion);
+    });
+    netManager->download(Net::DownloadRequest(QBT_BACKUP_URL), useProxy, this, [this](const Net::DownloadResult &result)
+    {
+        fallbackDownloadFinished(result, m_qbtBackupVersion);
+    });
+}
 
-        return QString();
+ProgramUpdater::Version ProgramUpdater::getNewVersion() const
+{
+    switch (getLatestRemoteSource())
+    {
+    case RemoteSource::QbtMain:
+        return m_qbtMainVersion;
+    case RemoteSource::QbtBackup:
+        return m_qbtBackupVersion;
     }
+    Q_UNREACHABLE();
+}
+
+void ProgramUpdater::fallbackDownloadFinished(const Net::DownloadResult &result, Version &version)
+{
+    version = {};
+
+    if (result.status != Net::DownloadStatus::Success)
+    {
+        LogMsg(tr("Failed to download the program update info. URL: \"%1\". Error: \"%2\"").arg(result.url, result.errorString) , Log::WARNING);
+        handleFinishedRequest();
+        return;
+    }
+
+    const auto json = QJsonDocument::fromJson(result.data);
+
+#if defined(Q_OS_MACOS)
+    const QString platformKey = u"macos"_s;
+#elif defined(Q_OS_WIN)
+    const QString platformKey = u"win"_s;
+#endif
+
+    if (const QJsonValue verJSON = json[platformKey][u"version"_s]; verJSON.isString())
+    {
+        const Version tmpVer {verJSON.toString()};
+        if (isVersionMoreRecent(tmpVer))
+            version = tmpVer;
+    }
+
+    handleFinishedRequest();
+}
+
+bool ProgramUpdater::updateProgram() const
+{
+    switch (getLatestRemoteSource())
+    {
+    case RemoteSource::QbtMain:
+        return QDesktopServices::openUrl(u"https://www.qbittorrent.org/download"_s);
+    case RemoteSource::QbtBackup:
+        return QDesktopServices::openUrl(u"https://qbittorrent.github.io/qBittorrent-website/download"_s);
+    }
+    Q_UNREACHABLE();
+}
+
+void ProgramUpdater::handleFinishedRequest()
+{
+    --m_pendingRequestCount;
+    if (m_pendingRequestCount == 0)
+        emit updateCheckFinished();
+}
+
+ProgramUpdater::RemoteSource ProgramUpdater::getLatestRemoteSource() const
+{
+    const Version max = std::max({m_qbtMainVersion, m_qbtBackupVersion});
+    if (max == m_qbtMainVersion)
+        return RemoteSource::QbtMain;
+    if (max == m_qbtBackupVersion)
+        return RemoteSource::QbtBackup;
+    Q_UNREACHABLE();
 }

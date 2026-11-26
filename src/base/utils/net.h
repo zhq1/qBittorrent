@@ -26,28 +26,42 @@
  * exception statement from your version.
  */
 
-#ifndef BASE_UTILS_NET_H
-#define BASE_UTILS_NET_H
+#pragma once
 
-#include <QList>
-#include <QPair>
+#include <optional>
+#include <utility>
 
-class QHostAddress;
+#include <QtContainerFwd>
+#include <QHostAddress>
+
+class QSslCertificate;
+class QSslKey;
 class QString;
 
-namespace Utils
+namespace Utils::Net
 {
-    namespace Net
-    {
-        using Subnet = QPair<QHostAddress, int>;
+    // alias for `QHostAddress::parseSubnet()` return type
+    using Subnet = std::pair<QHostAddress, int>;
+    using IPRange = std::pair<QHostAddress, QHostAddress>;
 
-        bool isValidIP(const QString &ip);
-        Subnet parseSubnet(const QString &subnetStr, bool *ok = nullptr);
-        bool canParseSubnet(const QString &subnetStr);
-        bool isLoopbackAddress(const QHostAddress &addr);
-        bool isIPInRange(const QHostAddress &addr, const QList<Subnet> &subnets);
-        QString subnetToString(const Subnet &subnet);
-    }
+    bool isValidIP(const QString &ip);
+    std::optional<Subnet> parseSubnet(const QString &subnetStr);
+    bool isIPInSubnets(const QHostAddress &addr, const QList<Subnet> &subnets);
+    QString subnetToString(const Subnet &subnet);
+    IPRange subnetToIPRange(const Subnet &subnet);
+    QHostAddress canonicalIPv6Addr(const QHostAddress &addr);
+
+    // resolves the originating client from `X-Forwarded-For`; honored only when `peerAddress`
+    // is a trusted proxy, with trailing entries that are themselves trusted proxies skipped
+    QHostAddress resolveForwardedClientAddress(const QHostAddress &peerAddress
+            , QStringView forwardedFor, const QList<Subnet> &trustedProxies);
+
+    std::optional<IPRange> parseIPRange(QStringView filterStr, bool isStrictIPv4 = false);
+    QString ipRangeToString(const IPRange &ipRange);
+
+    inline const int MAX_SSL_FILE_SIZE = 1024 * 1024;
+    QList<QSslCertificate> loadSSLCertificate(const QByteArray &data);
+    bool isSSLCertificatesValid(const QByteArray &data);
+
+    bool lessThan(const QHostAddress &left, const QHostAddress &right);
 }
-
-#endif // BASE_UTILS_NET_H

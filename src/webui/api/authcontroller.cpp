@@ -28,94 +28,39 @@
 
 #include "authcontroller.h"
 
-#include <QCryptographicHash>
+#include <QString>
 
-#include "base/logger.h"
-#include "base/preferences.h"
-#include "base/utils/string.h"
+#include "base/global.h"
 #include "apierror.h"
 #include "isessionmanager.h"
 
-constexpr int BAN_TIME = 3600000; // 1 hour
-constexpr int MAX_AUTH_FAILED_ATTEMPTS = 5;
+AuthController::AuthController(ISessionManager *sessionManager, IApplication *app, QObject *parent)
+    : APIController(app, parent)
+    , m_sessionManager {sessionManager}
+{
+}
 
 void AuthController::loginAction()
 {
-    if (sessionManager()->session()) {
-        setResult(QLatin1String("Ok."));
+    if (m_sessionManager->session())
+    {
+        setStatus(APIStatus::Ok);
         return;
     }
 
-    const QString clientAddr {sessionManager()->clientId()};
-    const QString usernameFromWeb {params()["username"]};
-    const QString passwordFromWeb {params()["password"]};
-
-    if (isBanned()) {
-        LogMsg(tr("WebAPI login failure. Reason: IP has been banned, IP: %1, username: %2")
-                .arg(clientAddr, usernameFromWeb)
-            , Log::WARNING);
-        throw APIError(APIErrorType::AccessDenied
-                       , tr("Your IP address has been banned after too many failed authentication attempts."));
+    if (m_sessionManager->validateCredentials(params()[u"username"_s], params()[u"password"_s]))
+    {
+        m_sessionManager->sessionStart();
+        setStatus(APIStatus::Ok);
     }
-
-    const QString username {Preferences::instance()->getWebUiUsername()};
-    const QString password {Preferences::instance()->getWebUiPassword()};
-
-    QCryptographicHash md5(QCryptographicHash::Md5);
-    md5.addData(passwordFromWeb.toLocal8Bit());
-    const QString passwordFromWebHashed = md5.result().toHex();
-
-    const bool equalUser = Utils::String::slowEquals(usernameFromWeb.toUtf8(), username.toUtf8());
-    const bool equalPass = Utils::String::slowEquals(passwordFromWebHashed.toUtf8(), password.toUtf8());
-
-    if (equalUser && equalPass) {
-        m_clientFailedLogins.remove(clientAddr);
-
-        sessionManager()->sessionStart();
-        setResult(QLatin1String("Ok."));
-        LogMsg(tr("WebAPI login success. IP: %1").arg(clientAddr));
-    }
-    else {
-        increaseFailedAttempts();
-        setResult(QLatin1String("Fails."));
-        LogMsg(tr("WebAPI login failure. Reason: invalid credentials, attempt count: %1, IP: %2, username: %3")
-                .arg(QString::number(failedAttemptsCount()), clientAddr, usernameFromWeb)
-            , Log::WARNING);
+    else
+    {
+        throw APIError(APIErrorType::Unauthorized);
     }
 }
 
 void AuthController::logoutAction()
 {
-    sessionManager()->sessionEnd();
-}
-
-bool AuthController::isBanned() const
-{
-    const qint64 now = QDateTime::currentMSecsSinceEpoch() / 1000;
-    const FailedLogin failedLogin = m_clientFailedLogins.value(sessionManager()->clientId());
-
-    bool isBanned = (failedLogin.bannedAt > 0);
-    if (isBanned && ((now - failedLogin.bannedAt) > BAN_TIME)) {
-        m_clientFailedLogins.remove(sessionManager()->clientId());
-        isBanned = false;
-    }
-
-    return isBanned;
-}
-
-int AuthController::failedAttemptsCount() const
-{
-    return m_clientFailedLogins.value(sessionManager()->clientId()).failedAttemptsCount;
-}
-
-void AuthController::increaseFailedAttempts()
-{
-    FailedLogin &failedLogin = m_clientFailedLogins[sessionManager()->clientId()];
-    ++failedLogin.failedAttemptsCount;
-
-    if (failedLogin.failedAttemptsCount == MAX_AUTH_FAILED_ATTEMPTS) {
-        // Max number of failed attempts reached
-        // Start ban period
-        failedLogin.bannedAt = QDateTime::currentMSecsSinceEpoch() / 1000;
-    }
+    m_sessionManager->sessionEnd();
+    setResult(QString());
 }

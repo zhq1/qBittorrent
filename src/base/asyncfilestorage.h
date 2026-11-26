@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2017  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2017-2025  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,37 +28,27 @@
 
 #pragma once
 
-#include <stdexcept>
-
-#include <QDir>
-#include <QFile>
 #include <QObject>
 
-class AsyncFileStorageError : public std::runtime_error
-{
-public:
-    explicit AsyncFileStorageError(const QString &message);
-    QString message() const;
-};
+#include "base/path.h"
 
-class AsyncFileStorage : public QObject
+class AsyncFileStorage final : public QObject
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(AsyncFileStorage)
 
 public:
-    explicit AsyncFileStorage(const QString &storageFolderPath, QObject *parent = nullptr);
-    ~AsyncFileStorage() override;
+    explicit AsyncFileStorage(const Path &storageFolderPath, QObject *parent = nullptr);
 
-    void store(const QString &fileName, const QByteArray &data);
+    void store(const Path &filePath, const QByteArray &data);
 
-    QDir storageDir() const;
+    Path storageDir() const;
 
 signals:
-    void failed(const QString &fileName, const QString &errorString);
+    void failed(const Path &filePath, const QString &errorString);
 
 private:
-    Q_INVOKABLE void store_impl(const QString &fileName, const QByteArray &data);
+    Q_INVOKABLE void store_impl(const Path &fileName, const QByteArray &data);
 
-    QDir m_storageDir;
-    QFile m_lockFile;
+    Path m_storageDir;
 };

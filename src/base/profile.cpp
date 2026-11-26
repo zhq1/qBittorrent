@@ -29,63 +29,78 @@
 
 #include "profile.h"
 
-#include <QCoreApplication>
-
-#include "private/profile_p.h"
+#include "base/path.h"
+#include "base/utils/fs.h"
+#include "profile_p.h"
 
 Profile *Profile::m_instance = nullptr;
 
-Profile::Profile(Private::Profile *impl, Private::PathConverter *pathConverter)
-    : m_profileImpl(impl)
-    , m_pathConverterImpl(pathConverter)
+Profile::Profile(const Path &rootProfilePath, const QString &configurationName, const bool convertPathsToProfileRelative)
 {
+    if (rootProfilePath.isEmpty())
+        m_profileImpl = std::make_unique<Private::DefaultProfile>(configurationName);
+    else
+        m_profileImpl = std::make_unique<Private::CustomProfile>(rootProfilePath, configurationName);
+
     ensureDirectoryExists(SpecialFolder::Cache);
     ensureDirectoryExists(SpecialFolder::Config);
     ensureDirectoryExists(SpecialFolder::Data);
+
+    if (convertPathsToProfileRelative)
+        m_pathConverterImpl = std::make_unique<Private::Converter>(m_profileImpl->basePath());
+    else
+        m_pathConverterImpl = std::make_unique<Private::NoConvertConverter>();
 }
 
-// to generate correct call to ProfilePrivate::~ProfileImpl()
-Profile::~Profile() = default;
-
-void Profile::initialize(const QString &rootProfilePath, const QString &configurationName,
-                         bool convertPathsToProfileRelative)
+void Profile::initInstance(const Path &rootProfilePath, const QString &configurationName,
+    const bool convertPathsToProfileRelative)
 {
-    QScopedPointer<Private::Profile> profile(rootProfilePath.isEmpty()
-                                             ? static_cast<Private::Profile *>(new Private::DefaultProfile(configurationName))
-                                             : static_cast<Private::Profile *>(new Private::CustomProfile(rootProfilePath, configurationName)));
-
-    QScopedPointer<Private::PathConverter> converter(convertPathsToProfileRelative
-                                                     ? static_cast<Private::PathConverter *>(new Private::Converter(profile->baseDirectory()))
-                                                     : static_cast<Private::PathConverter *>(new Private::NoConvertConverter()));
-    m_instance = new Profile(profile.take(), converter.take());
+    if (m_instance)
+        return;
+    m_instance = new Profile(rootProfilePath, configurationName, convertPathsToProfileRelative);
 }
 
-const Profile &Profile::instance()
+void Profile::freeInstance()
 {
-    return *m_instance;
+    delete m_instance;
+    m_instance = nullptr;
 }
 
-QString Profile::location(SpecialFolder folder) const
+const Profile *Profile::instance()
 {
-    QString result;
-    switch (folder) {
+    return m_instance;
+}
+
+Path Profile::location(const SpecialFolder folder) const
+{
+    switch (folder)
+    {
     case SpecialFolder::Cache:
-        result = m_profileImpl->cacheLocation();
-        break;
+        return m_profileImpl->cacheLocation();
+
     case SpecialFolder::Config:
-        result = m_profileImpl->configLocation();
-        break;
+        return m_profileImpl->configLocation();
+
     case SpecialFolder::Data:
-        result = m_profileImpl->dataLocation();
-        break;
+        return m_profileImpl->dataLocation();
+
     case SpecialFolder::Downloads:
-        result = m_profileImpl->downloadLocation();
-        break;
+        return m_profileImpl->downloadLocation();
+
     }
 
-    if (!result.endsWith(QLatin1Char('/')))
-        result += QLatin1Char('/');
-    return result;
+    Q_ASSERT_X(false, Q_FUNC_INFO, "Unknown SpecialFolder value.");
+    return {};
+}
+
+Path Profile::rootPath() const
+{
+    return m_profileImpl->rootPath();
+}
+
+QString Profile::configurationName() const
+{
+    return m_profileImpl->configurationName();
 }
 
 QString Profile::profileName() const
@@ -93,24 +108,29 @@ QString Profile::profileName() const
     return m_profileImpl->profileName();
 }
 
-SettingsPtr Profile::applicationSettings(const QString &name) const
+std::unique_ptr<QSettings> Profile::applicationSettings(const QString &name) const
 {
     return m_profileImpl->applicationSettings(name);
 }
 
-void Profile::ensureDirectoryExists(SpecialFolder folder)
+void Profile::ensureDirectoryExists(const SpecialFolder folder) const
 {
-    QString locationPath = location(folder);
-    if (!locationPath.isEmpty() && !QDir().mkpath(locationPath))
-        qFatal("Could not create required directory '%s'", qUtf8Printable(locationPath));
+    const Path locationPath = location(folder);
+    if (!locationPath.isEmpty() && !Utils::Fs::mkpath(locationPath))
+        qFatal("Could not create required directory '%s'", qUtf8Printable(locationPath.toString()));
 }
 
-QString Profile::toPortablePath(const QString &absolutePath) const
+Path Profile::toPortablePath(const Path &absolutePath) const
 {
     return m_pathConverterImpl->toPortablePath(absolutePath);
 }
 
-QString Profile::fromPortablePath(const QString &portablePath) const
+Path Profile::fromPortablePath(const Path &portablePath) const
 {
     return m_pathConverterImpl->fromPortablePath(portablePath);
+}
+
+Path specialFolderLocation(const SpecialFolder folder)
+{
+    return Profile::instance()->location(folder);
 }

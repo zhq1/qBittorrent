@@ -26,48 +26,32 @@
  * exception statement from your version.
  */
 
-#ifndef NET_PORTFORWARDER_H
-#define NET_PORTFORWARDER_H
+#pragma once
 
-#include <QHash>
 #include <QObject>
+#include <QSet>
 
-namespace libtorrent
-{
-    class session;
-}
+class QString;
 
 namespace Net
 {
     class PortForwarder : public QObject
     {
-        Q_OBJECT
-        Q_DISABLE_COPY(PortForwarder)
+        Q_DISABLE_COPY_MOVE(PortForwarder)
 
     public:
-        static void initInstance(libtorrent::session *const provider);
-        static void freeInstance();
+        explicit PortForwarder(QObject *parent = nullptr);
+        ~PortForwarder() override;
+
         static PortForwarder *instance();
 
-        bool isEnabled() const;
-        void setEnabled(bool enabled);
+        virtual bool isEnabled() const = 0;
+        virtual void setEnabled(bool enabled) = 0;
 
-        void addPort(quint16 port);
-        void deletePort(quint16 port);
+        virtual void setPorts(const QString &profile, QSet<quint16> ports) = 0;
+        virtual void removePorts(const QString &profile) = 0;
 
     private:
-        explicit PortForwarder(libtorrent::session *const provider, QObject *parent = nullptr);
-        ~PortForwarder();
-
-        void start();
-        void stop();
-
-        bool m_active;
-        libtorrent::session *m_provider;
-        QHash<quint16, int> m_mappedPorts;
-
         static PortForwarder *m_instance;
     };
 }
-
-#endif // NET_PORTFORWARDER_H

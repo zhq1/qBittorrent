@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2015-2026  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -26,20 +26,18 @@
  * exception statement from your version.
  */
 
-#ifndef HTTP_IREQUESTHANDLER_H
-#define HTTP_IREQUESTHANDLER_H
-
-#include "types.h"
+#pragma once
 
 namespace Http
 {
+    class ResponseWriter;
+    struct Environment;
+    struct Request;
+
     class IRequestHandler
     {
     public:
-        virtual ~IRequestHandler() {}
-        virtual Response processRequest(const Request &request, const Environment &env) = 0;
+        virtual ~IRequestHandler() = default;
+        virtual void processRequest(const Request &request, const Environment &env, ResponseWriter &responseWriter) = 0;
     };
 }
-
-#endif // HTTP_IREQUESTHANDLER_H
-

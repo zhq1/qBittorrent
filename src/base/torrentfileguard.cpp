@@ -31,13 +31,21 @@
 #include "settingvalue.h"
 #include "utils/fs.h"
 
-FileGuard::FileGuard(const QString &path)
+namespace
+{
+    SettingValue<TorrentFileGuard::AutoDeleteMode> autoDeleteModeSetting()
+    {
+        return SettingValue<TorrentFileGuard::AutoDeleteMode> {u"Core/AutoDeleteAddedTorrentFile"_s};
+    }
+}
+
+FileGuard::FileGuard(const Path &path)
     : m_path {path}
     , m_remove {true}
 {
 }
 
-void FileGuard::setAutoRemove(bool remove) noexcept
+void FileGuard::setAutoRemove(const bool remove) noexcept
 {
     m_remove = remove;
 }
@@ -45,17 +53,16 @@ void FileGuard::setAutoRemove(bool remove) noexcept
 FileGuard::~FileGuard()
 {
     if (m_remove && !m_path.isEmpty())
-        Utils::Fs::forceRemove(m_path); // forceRemove() checks for file existence
+        std::ignore = Utils::Fs::removeFile(m_path); // removeFile() checks for file existence
 }
 
-TorrentFileGuard::TorrentFileGuard(const QString &path, TorrentFileGuard::AutoDeleteMode mode)
-    : FileGuard {mode != Never ? path : QString()}
+TorrentFileGuard::TorrentFileGuard(const Path &path, const TorrentFileGuard::AutoDeleteMode mode)
+    : FileGuard {mode != Never ? path : Path()}
     , m_mode {mode}
-    , m_wasAdded {false}
 {
 }
 
-TorrentFileGuard::TorrentFileGuard(const QString &path)
+TorrentFileGuard::TorrentFileGuard(const Path &path)
     : TorrentFileGuard {path, autoDeleteMode()}
 {
 }
@@ -73,17 +80,10 @@ void TorrentFileGuard::markAsAddedToSession()
 
 TorrentFileGuard::AutoDeleteMode TorrentFileGuard::autoDeleteMode()
 {
-    return autoDeleteModeSetting();
+    return autoDeleteModeSetting().get(AutoDeleteMode::Never);
 }
 
-void TorrentFileGuard::setAutoDeleteMode(TorrentFileGuard::AutoDeleteMode mode)
+void TorrentFileGuard::setAutoDeleteMode(const TorrentFileGuard::AutoDeleteMode mode)
 {
     autoDeleteModeSetting() = mode;
 }
-
-CachedSettingValue<TorrentFileGuard::AutoDeleteMode> &TorrentFileGuard::autoDeleteModeSetting()
-{
-    static CachedSettingValue<AutoDeleteMode> setting("Core/AutoDeleteAddedTorrentFile", AutoDeleteMode::Never);
-    return setting;
-}
-

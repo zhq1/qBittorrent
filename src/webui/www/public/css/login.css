@@ -1,10 +1,9 @@
 body {
-    margin: 0;
-    text-align: left;
     font-family: Arial, Helvetica, sans-serif;
     font-size: 12px;
     line-height: 18px;
-    color: #555;
+    margin: 0;
+    text-align: left;
 }
 
 .col {
@@ -17,19 +16,37 @@ body {
 }
 
 #main {
+    align-items: center;
+    display: flex;
+    flex-direction: column;
     margin-left: auto;
     margin-right: auto;
-    text-align: center;
     padding-top: 5em;
+    text-align: center;
+}
+
+.login-input {
+    box-sizing: border-box;
+    font-size: 1rem;
+    margin: 0.5rem 0;
+    padding: 0.5rem;
+    width: 100%;
 }
 
 #formplace {
-    text-align: left;
     padding: 10px;
+    text-align: left;
 }
 
 #error_msg {
-    color: #f00;
+    color: #ff0000;
+    white-space: pre;
+}
+
+#loginButton {
+    font-size: 1rem;
+    padding: 0.5rem;
+    width: 100%;
 }
 
 #logo img {

@@ -30,135 +30,165 @@
 
 #include "server.h"
 
-#include <QMutableListIterator>
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <new>
+
+#include <QtLogging>
 #include <QNetworkProxy>
+#include <QSslCertificate>
+#include <QSslCipher>
+#include <QSslKey>
+#include <QSslSocket>
 #include <QStringList>
 #include <QTimer>
-#ifndef QT_NO_OPENSSL
-#include <QSslSocket>
-#else
-#include <QTcpSocket>
-#endif
 
+#include "base/global.h"
+#include "base/utils/net.h"
+#include "base/utils/sslkey.h"
 #include "connection.h"
 
-static const int KEEP_ALIVE_DURATION = 7 * 1000;  // milliseconds
-static const int CONNECTIONS_LIMIT = 500;
-static const int CONNECTIONS_SCAN_INTERVAL = 2;  // seconds
+using namespace std::chrono_literals;
+
+namespace
+{
+    const int KEEP_ALIVE_DURATION = std::chrono::milliseconds(7s).count();
+    const int CONNECTIONS_LIMIT = 500;
+    const std::chrono::seconds CONNECTIONS_SCAN_INTERVAL {2};
+
+    QList<QSslCipher> safeCipherList()
+    {
+        const QStringList badCiphers {u"idea"_s, u"rc4"_s};
+        // Contains Ciphersuites that use RSA for the Key Exchange but they don't mention it in their name
+        const QStringList badRSAShorthandSuites {
+            u"AES256-GCM-SHA384"_s, u"AES128-GCM-SHA256"_s, u"AES256-SHA256"_s,
+            u"AES128-SHA256"_s, u"AES256-SHA"_s, u"AES128-SHA"_s};
+        // Contains Ciphersuites that use AES CBC mode but they don't mention it in their name
+        const QStringList badAESShorthandSuites {
+            u"ECDHE-ECDSA-AES256-SHA384"_s, u"ECDHE-RSA-AES256-SHA384"_s, u"DHE-RSA-AES256-SHA256"_s,
+            u"ECDHE-ECDSA-AES128-SHA256"_s, u"ECDHE-RSA-AES128-SHA256"_s, u"DHE-RSA-AES128-SHA256"_s,
+            u"ECDHE-ECDSA-AES256-SHA"_s, u"ECDHE-RSA-AES256-SHA"_s, u"DHE-RSA-AES256-SHA"_s,
+            u"ECDHE-ECDSA-AES128-SHA"_s, u"ECDHE-RSA-AES128-SHA"_s, u"DHE-RSA-AES128-SHA"_s};
+        const QList<QSslCipher> allCiphers {QSslConfiguration::supportedCiphers()};
+        QList<QSslCipher> safeCiphers;
+        std::ranges::copy_if(allCiphers, std::back_inserter(safeCiphers),
+                     [&badCiphers, &badRSAShorthandSuites, &badAESShorthandSuites](const QSslCipher &cipher)
+        {
+            const QString name = cipher.name();
+            if (name.contains(u"-cbc-"_s, Qt::CaseInsensitive) // AES CBC mode is considered vulnerable to BEAST attack
+                || name.startsWith(u"adh-"_s, Qt::CaseInsensitive) // Key Exchange: Diffie-Hellman, doesn't support Perfect Forward Secrecy
+                || name.startsWith(u"aecdh-"_s, Qt::CaseInsensitive) // Key Exchange: Elliptic Curve Diffie-Hellman, doesn't support Perfect Forward Secrecy
+                || name.startsWith(u"psk-"_s, Qt::CaseInsensitive) // Key Exchange: Pre-Shared Key, doesn't support Perfect Forward Secrecy
+                || name.startsWith(u"rsa-"_s, Qt::CaseInsensitive) // Key Exchange: Rivest Shamir Adleman (RSA), doesn't support Perfect Forward Secrecy
+                || badRSAShorthandSuites.contains(name, Qt::CaseInsensitive)
+                || badAESShorthandSuites.contains(name, Qt::CaseInsensitive))
+            {
+                return false;
+            }
+
+            return std::ranges::none_of(badCiphers, [&cipher](const QString &badCipher)
+            {
+                return cipher.name().contains(badCipher, Qt::CaseInsensitive);
+            });
+        });
+        return safeCiphers;
+    }
+}
 
 using namespace Http;
 
 Server::Server(IRequestHandler *requestHandler, QObject *parent)
     : QTcpServer(parent)
     , m_requestHandler(requestHandler)
-#ifndef QT_NO_OPENSSL
-    , m_https(false)
-#endif
+    , m_sslConfig {QSslConfiguration::defaultConfiguration()}
 {
     setProxy(QNetworkProxy::NoProxy);
-#ifndef QT_NO_OPENSSL
-    QSslSocket::setDefaultCiphers(safeCipherList());
-#endif
 
-    QTimer *dropConnectionTimer = new QTimer(this);
+    m_sslConfig.setCiphers(safeCipherList());
+    m_sslConfig.setPeerVerifyMode(QSslSocket::VerifyNone);
+
+    auto *dropConnectionTimer = new QTimer(this);
     connect(dropConnectionTimer, &QTimer::timeout, this, &Server::dropTimedOutConnection);
-    dropConnectionTimer->start(CONNECTIONS_SCAN_INTERVAL * 1000);
+    dropConnectionTimer->start(CONNECTIONS_SCAN_INTERVAL);
 }
 
-Server::~Server()
+void Server::incomingConnection(const qintptr socketDescriptor)
 {
-}
+    std::unique_ptr<QTcpSocket> serverSocket = isHttps() ? std::make_unique<QSslSocket>(this) : std::make_unique<QTcpSocket>(this);
+    if (!serverSocket->setSocketDescriptor(socketDescriptor))
+        return;
 
-void Server::incomingConnection(qintptr socketDescriptor)
-{
-    if (m_connections.size() >= CONNECTIONS_LIMIT) return;
-
-    QTcpSocket *serverSocket;
-#ifndef QT_NO_OPENSSL
-    if (m_https)
-        serverSocket = new QSslSocket(this);
-    else
-#endif
-        serverSocket = new QTcpSocket(this);
-
-    if (!serverSocket->setSocketDescriptor(socketDescriptor)) {
-        delete serverSocket;
+    if (m_connections.size() >= CONNECTIONS_LIMIT)
+    {
+        qWarning("Too many connections. Exceeded CONNECTIONS_LIMIT (%d). Connection closed.", CONNECTIONS_LIMIT);
         return;
     }
 
-#ifndef QT_NO_OPENSSL
-    if (m_https) {
-        static_cast<QSslSocket *>(serverSocket)->setProtocol(QSsl::SecureProtocols);
-        static_cast<QSslSocket *>(serverSocket)->setPrivateKey(m_key);
-        static_cast<QSslSocket *>(serverSocket)->setLocalCertificateChain(m_certificates);
-        static_cast<QSslSocket *>(serverSocket)->setPeerVerifyMode(QSslSocket::VerifyNone);
-        static_cast<QSslSocket *>(serverSocket)->startServerEncryption();
-    }
-#endif
+    try
+    {
+        if (isHttps())
+        {
+            auto *sslSocket = static_cast<QSslSocket *>(serverSocket.get());
+            sslSocket->setSslConfiguration(m_sslConfig);
+            sslSocket->startServerEncryption();
+        }
 
-    Connection *c = new Connection(serverSocket, m_requestHandler, this);
-    m_connections.append(c);
+        auto *connection = new Connection(serverSocket.release(), m_requestHandler, this);
+        m_connections.insert(connection);
+        connect(connection, &Connection::closed, this, [this, connection] { removeConnection(connection); });
+    }
+    catch (const std::bad_alloc &exception)
+    {
+        // drop the connection instead of throwing exception and crash
+        qWarning("Failed to allocate memory for HTTP connection. Connection closed.");
+        return;
+    }
+}
+
+void Server::removeConnection(Connection *connection)
+{
+    m_connections.remove(connection);
+    connection->deleteLater();
 }
 
 void Server::dropTimedOutConnection()
 {
-    QMutableListIterator<Connection *> i(m_connections);
-    while (i.hasNext()) {
-        auto connection = i.next();
-        if (connection->isClosed() || connection->hasExpired(KEEP_ALIVE_DURATION)) {
-            delete connection;
-            i.remove();
-        }
-    }
+    m_connections.removeIf([](Connection *connection)
+    {
+        if (!connection->hasExpired(KEEP_ALIVE_DURATION))
+            return false;
+
+        connection->deleteLater();
+        return true;
+    });
 }
 
-#ifndef QT_NO_OPENSSL
-bool Server::setupHttps(const QByteArray &certificates, const QByteArray &key)
+bool Server::setupHttps(const QByteArray &certificates, const QByteArray &privateKey)
 {
-    QSslKey sslKey(key, QSsl::Rsa);
-    if (sslKey.isNull())
-        sslKey = QSslKey(key, QSsl::Ec);
+    const QList<QSslCertificate> certs {Utils::Net::loadSSLCertificate(certificates)};
+    const QSslKey key {Utils::SSLKey::load(privateKey)};
 
-    const QList<QSslCertificate> certs = QSslCertificate::fromData(certificates);
-    const bool areCertsValid = !certs.empty() && std::all_of(certs.begin(), certs.end(), [](const QSslCertificate &c) { return !c.isNull(); });
-
-    if (!sslKey.isNull() && areCertsValid) {
-        m_key = sslKey;
-        m_certificates = certs;
-        m_https = true;
-        return true;
-    }
-    else {
+    if (certs.isEmpty() || key.isNull())
+    {
         disableHttps();
         return false;
     }
+
+    m_sslConfig.setLocalCertificateChain(certs);
+    m_sslConfig.setPrivateKey(key);
+    m_https = true;
+    return true;
 }
 
 void Server::disableHttps()
 {
+    m_sslConfig.setLocalCertificateChain({});
+    m_sslConfig.setPrivateKey({});
     m_https = false;
-    m_certificates.clear();
-    m_key.clear();
 }
 
-QList<QSslCipher> Server::safeCipherList() const
+bool Server::isHttps() const
 {
-    const QStringList badCiphers = {"idea", "rc4"};
-    const QList<QSslCipher> allCiphers = QSslSocket::supportedCiphers();
-    QList<QSslCipher> safeCiphers;
-    foreach (const QSslCipher &cipher, allCiphers) {
-        bool isSafe = true;
-        foreach (const QString &badCipher, badCiphers) {
-            if (cipher.name().contains(badCipher, Qt::CaseInsensitive)) {
-                isSafe = false;
-                break;
-            }
-        }
-
-        if (isSafe)
-            safeCiphers += cipher;
-    }
-
-    return safeCiphers;
+    return m_https;
 }
-#endif // QT_NO_OPENSSL

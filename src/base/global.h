@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2016  Mike Tzou
+ * Copyright (C) 2016-2023  Mike Tzou (Chocobo1)
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -29,20 +29,26 @@
 #pragma once
 
 #include <type_traits>
-#include <QtGlobal>
 
-const char C_TORRENT_FILE_EXTENSION[] = ".torrent";
+#include <QtProcessorDetection>
 
+#include <QString>
 
-#if QT_VERSION < QT_VERSION_CHECK(5, 7, 0)
-template <typename T>
-constexpr typename std::add_const<T>::type &qAsConst(T &t) noexcept { return t; }
-
-// prevent rvalue arguments:
-template <typename T>
-void qAsConst(const T &&) = delete;
+#if (QT_POINTER_SIZE == 8)
+#define QBT_APP_64BIT
 #endif
 
-// returns a const object copy
 template <typename T>
-constexpr typename std::add_const<T>::type copyAsConst(T &&t) noexcept { return std::move(t); }
+constexpr typename std::add_const_t<T> &asConst(T &t) noexcept { return t; }
+
+// Forward rvalue as const
+template <typename T>
+constexpr typename std::add_const_t<T> asConst(T &&t) noexcept { return std::forward<T>(t); }
+
+// Prevent const rvalue arguments
+template <typename T>
+void asConst(const T &&) = delete;
+
+using namespace Qt::Literals::StringLiterals;
+
+inline const QString TORRENT_FILE_EXTENSION = u".torrent"_s;

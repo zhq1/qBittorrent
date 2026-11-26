@@ -26,36 +26,35 @@
  * exception statement from your version.
  */
 
-#ifndef EXECUTIONLOGWIDGET_H
-#define EXECUTIONLOGWIDGET_H
+#pragma once
 
 #include <QWidget>
+
 #include "base/logger.h"
 
 namespace Ui
 {
     class ExecutionLogWidget;
 }
-class LogListWidget;
+
+class BaseLogModel;
+class LogFilterModel;
+class LogListView;
 
 class ExecutionLogWidget : public QWidget
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(ExecutionLogWidget)
 
 public:
-    ExecutionLogWidget(QWidget *parent, const Log::MsgTypes &types);
-    void showMsgTypes(const Log::MsgTypes &types);
+    ExecutionLogWidget(Log::MsgTypes types, QWidget *parent);
     ~ExecutionLogWidget();
 
-private slots:
-    void addLogMessage(const Log::Msg &msg);
-    void addPeerMessage(const Log::Peer &peer);
+    void setMessageTypes(Log::MsgTypes types);
 
 private:
-    Ui::ExecutionLogWidget *m_ui;
+    void displayContextMenu(const LogListView *view, const BaseLogModel *model) const;
 
-    LogListWidget *m_msgList;
-    LogListWidget *m_peerList;
+    Ui::ExecutionLogWidget *m_ui = nullptr;
+    LogFilterModel *m_messageFilterModel = nullptr;
 };
-
-#endif // EXECUTIONLOGWIDGET_H

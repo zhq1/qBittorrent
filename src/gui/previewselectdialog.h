@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2023  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2011  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,22 +27,26 @@
  * exception statement from your version.
  */
 
-#ifndef PREVIEWSELECTDIALOG_H
-#define PREVIEWSELECTDIALOG_H
+#pragma once
 
 #include <QDialog>
 
-#include "base/bittorrent/torrenthandle.h"
 #include "base/settingvalue.h"
-#include "ui_previewselectdialog.h"
 
-class QStandardItemModel;
+namespace BitTorrent
+{
+    class Torrent;
+}
 
-class PreviewListDelegate;
+namespace Ui
+{
+    class PreviewSelectDialog;
+}
 
-class PreviewSelectDialog : public QDialog, private Ui::preview
+class PreviewSelectDialog final : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(PreviewSelectDialog)
 
 public:
     enum PreviewColumn
@@ -54,30 +59,26 @@ public:
         NB_COLUMNS
     };
 
-    PreviewSelectDialog(QWidget *parent, BitTorrent::TorrentHandle *const torrent);
+    PreviewSelectDialog(QWidget *parent, const BitTorrent::Torrent *torrent);
     ~PreviewSelectDialog();
 
 signals:
-    void readyToPreviewFile(QString) const;
-
-protected:
-    void showEvent(QShowEvent *event) override;
+    void fileSelected(int fileIndex);
 
 private slots:
     void previewButtonClicked();
+    void displayColumnHeaderMenu();
 
 private:
+    void showEvent(QShowEvent *event) override;
+
     void loadWindowState();
     void saveWindowState();
 
-    QStandardItemModel *m_previewListModel;
-    PreviewListDelegate *m_listDelegate;
-    BitTorrent::TorrentHandle *const m_torrent;
+    Ui::PreviewSelectDialog *m_ui = nullptr;
     bool m_headerStateInitialized = false;
 
     // Settings
-    CachedSettingValue<QSize> m_storeDialogSize;
-    CachedSettingValue<QByteArray> m_storeTreeHeaderState;
+    SettingValue<QSize> m_storeDialogSize;
+    SettingValue<QByteArray> m_storeTreeHeaderState;
 };
-
-#endif // PREVIEWSELECTDIALOG_H

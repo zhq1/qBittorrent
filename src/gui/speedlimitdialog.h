@@ -26,37 +26,37 @@
  * exception statement from your version.
  */
 
-#ifndef SPEEDLIMITDIALOG_H
-#define SPEEDLIMITDIALOG_H
+#pragma once
 
 #include <QDialog>
 
-#include "base/bittorrent/session.h"
-#include "base/utils/misc.h"
+#include "base/settingvalue.h"
 
 namespace Ui
 {
     class SpeedLimitDialog;
 }
 
-class SpeedLimitDialog : public QDialog
+class SpeedLimitDialog final : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(SpeedLimitDialog)
 
 public:
     explicit SpeedLimitDialog(QWidget *parent);
-    ~SpeedLimitDialog();
-    static long askSpeedLimit(QWidget *parent, bool *ok, QString title, long defaultVal, long maxVal=10240000);
+    ~SpeedLimitDialog() override;
 
-protected slots:
-    void updateSpinValue(int val) const;
-    void updateSliderValue(int val) const;
-    void setupDialog(long maxSlider, long val) const;
+public slots:
+    void accept() override;
 
 private:
-    long getSpeedLimit() const;
-
-    Ui::SpeedLimitDialog *m_ui;
+    Ui::SpeedLimitDialog *m_ui = nullptr;
+    SettingValue<QSize> m_storeDialogSize;
+    struct
+    {
+        int uploadSpeedLimit;
+        int downloadSpeedLimit;
+        int altUploadSpeedLimit;
+        int altDownloadSpeedLimit;
+    } m_initialValues;
 };
-
-#endif // SPEEDLIMITDIALOG_H

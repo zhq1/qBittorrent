@@ -26,10 +26,15 @@
  * exception statement from your version.
  */
 
-#ifndef NET_REVERSERESOLUTION_H
-#define NET_REVERSERESOLUTION_H
+#pragma once
+
+#include <boost/multi_index_container.hpp>
+#include <boost/multi_index/hashed_index.hpp>
+#include <boost/multi_index/key.hpp>
+#include <boost/multi_index/tag.hpp>
 
 #include <QCache>
+#include <QHostAddress>
 #include <QObject>
 
 class QHostInfo;
@@ -37,27 +42,43 @@ class QString;
 
 namespace Net
 {
-    class ReverseResolution : public QObject
+    class ReverseResolution final : public QObject
     {
         Q_OBJECT
-        Q_DISABLE_COPY(ReverseResolution)
+        Q_DISABLE_COPY_MOVE(ReverseResolution)
 
     public:
-        explicit ReverseResolution(QObject *parent = nullptr);
-        ~ReverseResolution();
+        static void initInstance();
+        static void freeInstance();
+        static ReverseResolution *instance();
 
-        void resolve(const QString &ip);
+        QString resolve(const QHostAddress &ip);
 
     signals:
-        void ipResolved(const QString &ip, const QString &hostname);
+        void ipResolved(const QHostAddress &ip, const QString &hostname);
 
     private slots:
         void hostResolved(const QHostInfo &host);
 
     private:
-        QHash<int /* LookupID */, QString /* IP */> m_lookups;
-        QCache<QString /* IP */, QString /* HostName */> m_cache;
+        ReverseResolution();
+        ~ReverseResolution() override;
+
+        static ReverseResolution *m_instance;
+
+        struct LookupRequest
+        {
+            int id = -1;  // lookup ID
+            QHostAddress address;
+        };
+
+        using Lookups = boost::multi_index_container<
+            LookupRequest,
+            boost::multi_index::indexed_by<
+                boost::multi_index::hashed_unique<boost::multi_index::tag<struct ByLookupID>, boost::multi_index::key<&LookupRequest::id>>,
+                boost::multi_index::hashed_unique<boost::multi_index::tag<struct ByAddress>, boost::multi_index::key<&LookupRequest::address>>>>;
+        Lookups m_lookups;
+
+        QCache<QHostAddress, QString> m_cache;  // <IP, HostName>
     };
 }
-
-#endif // NET_REVERSERESOLUTION_H

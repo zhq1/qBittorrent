@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2024  Mike Tzou (Chocobo1)
+ * Copyright (C) 2015-2023  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,69 +29,41 @@
 
 #include "trackerentry.h"
 
-#include <QString>
+#include <QHash>
+#include <QList>
+#include <QStringView>
 
-#include "base/utils/misc.h"
-#include "base/utils/string.h"
-
-using namespace BitTorrent;
-
-TrackerEntry::TrackerEntry(const QString &url)
-    : m_nativeEntry(libtorrent::announce_entry(url.toStdString()))
+QList<BitTorrent::TrackerEntry> BitTorrent::parseTrackerEntries(const QStringView str)
 {
+    const QList<QStringView> trackers = str.split(u'\n');  // keep the empty parts to track tracker tier
+
+    QList<BitTorrent::TrackerEntry> entries;
+    entries.reserve(trackers.size());
+
+    int trackerTier = 0;
+    for (QStringView tracker : trackers)
+    {
+        tracker = tracker.trimmed();
+
+        if (tracker.isEmpty())
+        {
+            if (trackerTier < std::numeric_limits<decltype(trackerTier)>::max())  // prevent overflow
+                ++trackerTier;
+            continue;
+        }
+
+        entries.append({tracker.toString(), trackerTier});
+    }
+
+    return entries;
 }
 
-TrackerEntry::TrackerEntry(const libtorrent::announce_entry &nativeEntry)
-    : m_nativeEntry(nativeEntry)
+bool BitTorrent::operator==(const TrackerEntry &left, const TrackerEntry &right)
 {
+    return (left.url == right.url);
 }
 
-TrackerEntry::TrackerEntry(const TrackerEntry &other)
-    : m_nativeEntry(other.m_nativeEntry)
+std::size_t BitTorrent::qHash(const TrackerEntry &key, const std::size_t seed)
 {
-}
-
-QString TrackerEntry::url() const
-{
-    return QString::fromStdString(m_nativeEntry.url);
-}
-
-int TrackerEntry::tier() const
-{
-    return m_nativeEntry.tier;
-}
-
-TrackerEntry::Status TrackerEntry::status() const
-{
-    // libtorrent::announce_entry::is_working() returns
-    // true when the tracker hasn't been tried yet.
-    if (m_nativeEntry.verified && m_nativeEntry.is_working())
-        return Working;
-    else if ((m_nativeEntry.fails == 0) && m_nativeEntry.updating)
-        return Updating;
-    else if (m_nativeEntry.fails == 0)
-        return NotContacted;
-    else
-        return NotWorking;
-}
-
-void TrackerEntry::setTier(int value)
-{
-    m_nativeEntry.tier = value;
-}
-
-TrackerEntry &TrackerEntry::operator=(const TrackerEntry &other)
-{
-    this->m_nativeEntry = other.m_nativeEntry;
-    return *this;
-}
-
-bool TrackerEntry::operator==(const TrackerEntry &other) const
-{
-    return (QUrl(url()) == QUrl(other.url()));
-}
-
-libtorrent::announce_entry TrackerEntry::nativeEntry() const
-{
-    return m_nativeEntry;
+    return ::qHash(key.url, seed);
 }

@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2014  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2014-2026  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2024  Radu Carpa <radu.carpa@cern.ch>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,147 +29,168 @@
 
 #include "webapplication.h"
 
-#include <algorithm>
-#include <functional>
-#include <queue>
-#include <stdexcept>
-#include <vector>
-
-#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
-#include <QFile>
+#include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QMetaObject>
 #include <QMimeDatabase>
 #include <QMimeType>
-#include <QRegExp>
+#include <QNetworkCookie>
+#include <QRegularExpression>
+#include <QThread>
 #include <QUrl>
 
-#include "base/global.h"
+#include "base/algorithm.h"
+#include "base/bittorrent/session.h"
+#include "base/bittorrent/torrentcreationmanager.h"
 #include "base/http/httperror.h"
-#include "base/iconprovider.h"
+#include "base/http/response.h"
+#include "base/http/responsewriter.h"
 #include "base/logger.h"
 #include "base/preferences.h"
-#include "base/utils/bytearray.h"
+#include "base/types.h"
+#include "base/utils/apikey.h"
 #include "base/utils/fs.h"
+#include "base/utils/io.h"
 #include "base/utils/misc.h"
-#include "base/utils/net.h"
+#include "base/utils/password.h"
 #include "base/utils/random.h"
 #include "base/utils/string.h"
 #include "api/apierror.h"
 #include "api/appcontroller.h"
 #include "api/authcontroller.h"
+#include "api/clientdatacontroller.h"
 #include "api/logcontroller.h"
 #include "api/rsscontroller.h"
+#include "api/searchcontroller.h"
 #include "api/synccontroller.h"
+#include "api/torrentcreatorcontroller.h"
 #include "api/torrentscontroller.h"
 #include "api/transfercontroller.h"
+#include "clientdatastorage.h"
+#include "requestorigin.h"
+#include "searchjobmanager.h"
+#include "translationutils.h"
+#include "websession.h"
 
-constexpr int MAX_ALLOWED_FILESIZE = 10 * 1024 * 1024;
+const int MAX_ALLOWED_FILESIZE = 10 * 1024 * 1024;
+const int MAX_LOGGED_CLIENT_DIAGNOSTICS = 128;  // distinct client addresses reported per diagnostic before further reports are suppressed
+const QString SESSION_COOKIE_NAME_PREFIX = u"QBT_SID_"_s;
 
-const QString PATH_PREFIX_IMAGES {QStringLiteral("/images/")};
-const QString PATH_PREFIX_THEME {QStringLiteral("/theme/")};
-const QString WWW_FOLDER {QStringLiteral(":/www")};
-const QString PUBLIC_FOLDER {QStringLiteral("/public")};
-const QString PRIVATE_FOLDER {QStringLiteral("/private")};
+const QString WWW_FOLDER = u":/www"_s;
+const QString PUBLIC_FOLDER = u"/public"_s;
+const QString PRIVATE_FOLDER = u"/private"_s;
+const QString INDEX_HTML = u"/index.html"_s;
+
+const QString BASIC_AUTH = u"Basic"_s;
+const QString BEARER_AUTH = u"Bearer"_s;
+const QString BEARER_AUTH_CHALLENGE = u"Bearer realm=\"qBittorrent\", error=\"invalid_token\""_s;
+
+const QString API_PATH = u"/api/v2/"_s;
 
 namespace
 {
-    QStringMap parseCookie(const QString &cookieStr)
+    QStringMap parseCookie(const QStringView cookieStr)
     {
         // [rfc6265] 4.2.1. Syntax
         QStringMap ret;
-        const QVector<QStringRef> cookies = cookieStr.splitRef(';', QString::SkipEmptyParts);
+        const QList<QStringView> cookies = cookieStr.split(u';', Qt::SkipEmptyParts);
 
-        for (const auto &cookie : cookies) {
-            const int idx = cookie.indexOf('=');
+        for (const QStringView cookie : cookies)
+        {
+            const qsizetype idx = cookie.indexOf(u'=');
             if (idx < 0)
                 continue;
 
-            const QString name = cookie.left(idx).trimmed().toString();
-            const QString value = Utils::String::unquote(cookie.mid(idx + 1).trimmed()).toString();
+            const QString name = cookie.first(idx).trimmed().toString();
+            const QString value = Utils::String::unquote(cookie.sliced(idx + 1).trimmed()).toString();
             ret.insert(name, value);
         }
         return ret;
     }
 
-    void translateDocument(const QString &locale, QString &data)
+    std::tuple<QString, QString> parseAPIEndpoint(const QString &endpoint)
     {
-        const QRegularExpression regex("QBT_TR\\((([^\\)]|\\)(?!QBT_TR))+)\\)QBT_TR(\\[CONTEXT=([a-zA-Z_][a-zA-Z0-9_]*)\\])");
-        const QRegularExpression mnemonic("\\(?&([a-zA-Z]?\\))?");
+        const QRegularExpression apiEndpointPattern {u"^(?<scope>[A-Za-z_][A-Za-z_0-9]*)/(?<action>[A-Za-z_][A-Za-z_0-9]*)$"_s};
+        if (const QRegularExpressionMatch match = apiEndpointPattern.match(endpoint); match.hasMatch())
+            return std::make_tuple(match.captured(u"scope"), match.captured(u"action"));
 
-        const bool isTranslationNeeded = !locale.startsWith("en")
-            || locale.startsWith("en_AU") || locale.startsWith("en_GB");
-
-        int i = 0;
-        bool found = true;
-        while (i < data.size() && found) {
-            QRegularExpressionMatch regexMatch;
-            i = data.indexOf(regex, i, &regexMatch);
-            if (i >= 0) {
-                const QString word = regexMatch.captured(1);
-                const QString context = regexMatch.captured(4);
-
-                QString translation = isTranslationNeeded
-                    ? qApp->translate(context.toUtf8().constData(), word.toUtf8().constData(), nullptr, 1)
-                    : word;
-
-                // Remove keyboard shortcuts
-                translation.remove(mnemonic);
-
-                // Use HTML code for quotes to prevent issues with JS
-                translation.replace('\'', "&#39;");
-                translation.replace('\"', "&#34;");
-
-                data.replace(i, regexMatch.capturedLength(), translation);
-                i += translation.length();
-            }
-            else {
-                found = false; // no more translatable strings
-            }
-
-            data.replace(QLatin1String("${LANG}"), locale.left(2));
-            data.replace(QLatin1String("${VERSION}"), QBT_VERSION);
-        }
+        return {};
     }
 
-    inline QUrl urlFromHostHeader(const QString &hostHeader)
+    std::tuple<QString, QString> parseAuthorizationHeader(const QString &authHeader)
     {
-        if (!hostHeader.contains(QLatin1String("://")))
-            return QUrl(QLatin1String("http://") + hostHeader);
-        return hostHeader;
+        const QRegularExpression authHeaderPattern {u"^(?<scheme>\\S+)\\s+(?<value>.+)$"_s, QRegularExpression::DotMatchesEverythingOption};
+        if (const QRegularExpressionMatch match = authHeaderPattern.match(authHeader); match.hasMatch())
+            return std::make_tuple(match.captured(u"scheme"), match.captured(u"value"));
+
+        return {};
     }
 
     QString getCachingInterval(QString contentType)
     {
         contentType = contentType.toLower();
 
-        if (contentType.startsWith(QLatin1String("image/")))
-            return QLatin1String("private, max-age=604800");  // 1 week
+        if (contentType.startsWith(u"image/"))
+            return u"private, max-age=604800"_s;  // 1 week
 
-        if ((contentType == Http::CONTENT_TYPE_CSS)
-            || (contentType == Http::CONTENT_TYPE_JS)) {
+        if ((contentType == Http::CONTENT_TYPE_CSS) || (contentType == Http::CONTENT_TYPE_JS))
+        {
             // short interval in case of program update
-            return QLatin1String("private, max-age=43200");  // 12 hrs
+            return u"private, max-age=43200"_s;  // 12 hrs
         }
 
-        return QLatin1String("no-store");
+        return u"no-store"_s;
+    }
+
+    QString createLanguagesOptionsHtml()
+    {
+        // List language files
+        const QStringList langFiles = QDir(u":/www/translations"_s)
+            .entryList({u"webui_*.qm"_s}, QDir::Files, QDir::Name);
+
+        QStringList languages;
+        languages.reserve(langFiles.size());
+
+        for (const QString &langFile : langFiles)
+        {
+            const auto langCode = QStringView(langFile).sliced(6).chopped(3); // remove "webui_" and ".qm"
+            const QString entry = u"<option value=\"%1\">%2</option>"_s
+                .arg(langCode, Utils::Misc::languageToLocalizedString(langCode));
+            languages.append(entry);
+        }
+
+        return languages.join(u'\n');
+    }
+
+    bool canLogClientDiagnostic(const QSet<QHostAddress> &loggedAddresses, const QHostAddress &clientAddress)
+    {
+        return (loggedAddresses.size() < MAX_LOGGED_CLIENT_DIAGNOSTICS) && !loggedAddresses.contains(clientAddress);
+    }
+
+    void markClientDiagnosticLogged(QSet<QHostAddress> &loggedAddresses, const QHostAddress &clientAddress)
+    {
+        loggedAddresses.insert(clientAddress);
+        if (loggedAddresses.size() == MAX_LOGGED_CLIENT_DIAGNOSTICS)
+        {
+            LogMsg(WebApplication::tr("WebUI: Further reports of this kind are suppressed until settings are next applied, because too many distinct client addresses have been reported.")
+                    , Log::WARNING);
+        }
     }
 }
 
-WebApplication::WebApplication(QObject *parent)
-    : QObject(parent)
+WebApplication::WebApplication(IApplication *app, QObject *parent)
+    : ApplicationComponent(app, parent)
+    , m_cacheID {QString::number(Utils::Random::rand(), 36)}
+    , m_trRegex {u"QBT_TR(?:_(HTML|JS))?\\((([^\\)]|\\)(?!QBT_TR))+)\\)QBT_TR\\[CONTEXT=([a-zA-Z_][a-zA-Z0-9_]*)\\]"_s}
+    , m_authController {new AuthController(this, app, this)}
+    , m_torrentCreationManager {new BitTorrent::TorrentCreationManager(app, this)}
+    , m_searchJobManager {new SearchJobManager(this)}
+    , m_clientDataStorage {new ClientDataStorage(this)}
 {
-    registerAPIController(QLatin1String("app"), new AppController(this, this));
-    registerAPIController(QLatin1String("auth"), new AuthController(this, this));
-    registerAPIController(QLatin1String("log"), new LogController(this, this));
-    registerAPIController(QLatin1String("rss"), new RSSController(this, this));
-    registerAPIController(QLatin1String("sync"), new SyncController(this, this));
-    registerAPIController(QLatin1String("torrents"), new TorrentsController(this, this));
-    registerAPIController(QLatin1String("transfer"), new TransferController(this, this));
-
-    declarePublicAPI(QLatin1String("auth/login"));
+    declarePublicAPI(u"auth/login"_s);
 
     configure();
     connect(Preferences::instance(), &Preferences::changed, this, &WebApplication::configure);
@@ -180,69 +202,122 @@ WebApplication::~WebApplication()
     qDeleteAll(m_sessions);
 }
 
-void WebApplication::sendWebUIFile()
+void WebApplication::sendWebUIFile(const Http::HeaderMap &commonHeaders, Http::ResponseWriter &responseWriter)
 {
-    const QStringList pathItems {request().path.split('/', QString::SkipEmptyParts)};
-    if (pathItems.contains(".") || pathItems.contains(".."))
-        throw InternalServerErrorHTTPError();
+    if (request().path.contains(u'\\'))
+        throw BadRequestHTTPError();
 
-    if (!m_isAltUIUsed) {
-        if (request().path.startsWith(PATH_PREFIX_IMAGES)) {
-            const QString imageFilename {request().path.mid(PATH_PREFIX_IMAGES.size())};
-            sendFile(QLatin1String(":/icons/") + imageFilename);
-            return;
-        }
-
-        if (request().path.startsWith(PATH_PREFIX_THEME)) {
-            const QString iconId {request().path.mid(PATH_PREFIX_THEME.size())};
-            sendFile(IconProvider::instance()->getIconPath(iconId));
-            return;
-        }
+    if (const QList<QStringView> pathItems = QStringView(request().path).split(u'/', Qt::SkipEmptyParts)
+            ; pathItems.contains(u".") || pathItems.contains(u".."))
+    {
+        throw BadRequestHTTPError();
     }
 
-    const QString path {
-        (request().path != QLatin1String("/")
-                ? request().path
-                : (session()
-                   ? QLatin1String("/index.html")
-                   : QLatin1String("/login.html")))
-    };
+    const QString path = (request().path != u"/")
+        ? request().path
+        : INDEX_HTML;
 
-    QString localPath {
-        m_rootFolder
-                + (session() ? PRIVATE_FOLDER : PUBLIC_FOLDER)
-                + path
-    };
-
-    QFileInfo fileInfo {localPath};
-
-    if (!fileInfo.exists() && session()) {
+    Path localPath = m_rootFolder
+            / Path(session() ? PRIVATE_FOLDER : PUBLIC_FOLDER)
+            / Path(path);
+    if (!localPath.exists() && session())
+    {
         // try to send public file if there is no private one
-        localPath = m_rootFolder + PUBLIC_FOLDER + path;
-        fileInfo.setFile(localPath);
+        localPath = m_rootFolder / Path(PUBLIC_FOLDER) / Path(path);
     }
 
-    if (m_isAltUIUsed) {
-#ifdef Q_OS_UNIX
-        if (!Utils::Fs::isRegularFile(localPath)) {
-            status(500, "Internal Server Error");
-            print(tr("Unacceptable file type, only regular file is allowed."), Http::CONTENT_TYPE_TXT);
-            return;
-        }
+    if (m_isAltUIUsed)
+    {
+        if (!Utils::Fs::isRegularFile(localPath))
+        {
+#ifdef DISABLE_GUI
+            if (path == INDEX_HTML)
+            {
+                auto *preferences = Preferences::instance();
+                preferences->setAltWebUIEnabled(false);
+                preferences->apply();
+            }
 #endif
+            throw InternalServerErrorHTTPError(tr("Unacceptable file type, only regular file is allowed."));
+        }
 
-        while (fileInfo.filePath() != m_rootFolder) {
+        const QString rootFolder = m_rootFolder.data();
+
+        QFileInfo fileInfo {localPath.parentPath().data()};
+        while (fileInfo.path() != rootFolder)
+        {
             if (fileInfo.isSymLink())
+            {
+#ifdef DISABLE_GUI
+                if (path == INDEX_HTML)
+                {
+                    auto *preferences = Preferences::instance();
+                    preferences->setAltWebUIEnabled(false);
+                    preferences->apply();
+                }
+#endif
                 throw InternalServerErrorHTTPError(tr("Symlinks inside alternative UI folder are forbidden."));
+            }
 
             fileInfo.setFile(fileInfo.path());
         }
     }
 
-    sendFile(localPath);
+    sendFile(localPath, commonHeaders, responseWriter);
 }
 
-WebSession *WebApplication::session()
+void WebApplication::translateDocument(QString &data) const
+{
+    data.replace(u"${LANG}"_s, m_currentLocale.left(2));
+    data.replace(u"${CACHEID}"_s, m_cacheID);
+
+    qsizetype i = 0;
+    bool found = true;
+    while ((i < data.size()) && found)
+    {
+        QRegularExpressionMatch regexMatch;
+        i = data.indexOf(m_trRegex, i, &regexMatch);
+        if (i >= 0)
+        {
+            const QStringView mode = regexMatch.capturedView(1);
+            const QStringView sourceText = regexMatch.capturedView(2);
+            const QStringView context = regexMatch.capturedView(4);
+
+            const QString loadedText = m_translationFileLoaded
+                ? m_translator.translate(context.toUtf8().constData(), sourceText.toUtf8().constData())
+                : QString();
+            // `loadedText` is empty when translation is not provided
+            // it should fallback to `sourceText`
+            QString translation = loadedText.isEmpty() ? sourceText.toString() : loadedText;
+
+            if (mode == u"HTML")
+            {
+                translation = TranslationUtils::escapeHTML(translation);
+            }
+            else if (mode == u"JS")
+            {
+                translation = TranslationUtils::escapeJSString(translation);
+            }
+            else
+            {
+                // Escape quotes to workaround issues with HTML attributes
+                // FIXME: this is a dirty workaround to deal with broken translation strings:
+                // 1. Translation strings is the culprit of the issue, they should be fixed instead
+                // 2. The escaped quote/string is wrong for JS. JS use backslash to escape the quote: "\""
+                translation.replace(u'"', u"&#34;"_s);
+            }
+
+            data.replace(i, regexMatch.capturedLength(), translation);
+            i += translation.length();
+        }
+        else
+        {
+            found = false; // no more translatable strings
+        }
+    }
+}
+
+ISession *WebApplication::session()
 {
     return m_currentSession;
 }
@@ -257,202 +332,306 @@ const Http::Environment &WebApplication::env() const
     return m_env;
 }
 
-void WebApplication::doProcessRequest()
+void WebApplication::setUsername(const QString &username)
 {
-    QString scope, action;
+    m_username = username;
+}
 
-    const auto findAPICall = [&]() -> bool
+void WebApplication::setPasswordHash(const QByteArray &passwordHash)
+{
+    m_passwordHash = passwordHash;
+}
+
+void WebApplication::processAPIRequest(const QString &endpoint, const Http::HeaderMap &commonHeaders, Http::ResponseWriter &responseWriter)
+{
+    const auto [scope, action] = parseAPIEndpoint(endpoint);
+    if (scope.isEmpty())
+        throw NotFoundHTTPError();
+
+    // Check public/private scope
+    if (!session() && !isPublicAPI(scope, action))
+        throw ForbiddenHTTPError();
+
+    // Find matching API
+    APIController *controller = nullptr;
+    if (m_currentSession)
+        controller = m_currentSession->getAPIController(scope);
+
+    if (!controller)
     {
-        QRegularExpressionMatch match = m_apiPathPattern.match(request().path);
-        if (!match.hasMatch()) return false;
-
-        action = match.captured(QLatin1String("action"));
-        scope = match.captured(QLatin1String("scope"));
-        return true;
-    };
-
-    const auto findLegacyAPICall = [&]() -> bool
-    {
-        QRegularExpressionMatch match = m_apiLegacyPathPattern.match(request().path);
-        if (!match.hasMatch()) return false;
-
-        struct APICompatInfo
-        {
-            QString scope;
-            QString action;
-            std::function<void ()> convertFunc;
-        };
-        const QMap<QString, APICompatInfo> APICompatMapping {
-            {"sync/maindata", {"sync", "maindata", nullptr}},
-            {"sync/torrent_peers", {"sync", "torrentPeers", nullptr}},
-
-            {"login", {"auth", "login", nullptr}},
-            {"logout", {"auth", "logout", nullptr}},
-
-            {"command/shutdown", {"app", "shutdown", nullptr}},
-            {"query/preferences", {"app", "preferences", nullptr}},
-            {"command/setPreferences", {"app", "setPreferences", nullptr}},
-            {"command/getSavePath", {"app", "defaultSavePath", nullptr}},
-
-            {"query/getLog", {"log", "main", nullptr}},
-            {"query/getPeerLog", {"log", "peers", nullptr}},
-
-            {"query/torrents", {"torrents", "info", nullptr}},
-            {"query/propertiesGeneral", {"torrents", "properties", nullptr}},
-            {"query/propertiesTrackers", {"torrents", "trackers", nullptr}},
-            {"query/propertiesWebSeeds", {"torrents", "webseeds", nullptr}},
-            {"query/propertiesFiles", {"torrents", "files", nullptr}},
-            {"query/getPieceHashes", {"torrents", "pieceHashes", nullptr}},
-            {"query/getPieceStates", {"torrents", "pieceStates", nullptr}},
-            {"command/resume", {"torrents", "resume", [this]() { m_params["hashes"] = m_params.take("hash"); }}},
-            {"command/pause", {"torrents", "pause", [this]() { m_params["hashes"] = m_params.take("hash"); }}},
-            {"command/recheck", {"torrents", "recheck", [this]() { m_params["hashes"] = m_params.take("hash"); }}},
-            {"command/resumeAll", {"torrents", "resume", [this]() { m_params["hashes"] = "all"; }}},
-            {"command/pauseAll", {"torrents", "pause", [this]() { m_params["hashes"] = "all"; }}},
-            {"command/rename", {"torrents", "rename", nullptr}},
-            {"command/download", {"torrents", "add", nullptr}},
-            {"command/upload", {"torrents", "add", nullptr}},
-            {"command/delete", {"torrents", "delete", [this]() { m_params["deleteFiles"] = "false"; }}},
-            {"command/deletePerm", {"torrents", "delete", [this]() { m_params["deleteFiles"] = "true"; }}},
-            {"command/addTrackers", {"torrents", "addTrackers", nullptr}},
-            {"command/setFilePrio", {"torrents", "filePrio", nullptr}},
-            {"command/setCategory", {"torrents", "setCategory", nullptr}},
-            {"command/addCategory", {"torrents", "createCategory", nullptr}},
-            {"command/removeCategories", {"torrents", "removeCategories", nullptr}},
-            {"command/getTorrentsUpLimit", {"torrents", "uploadLimit", nullptr}},
-            {"command/getTorrentsDlLimit", {"torrents", "downloadLimit", nullptr}},
-            {"command/setTorrentsUpLimit", {"torrents", "setUploadLimit", nullptr}},
-            {"command/setTorrentsDlLimit", {"torrents", "setDownloadLimit", nullptr}},
-            {"command/increasePrio", {"torrents", "increasePrio", nullptr}},
-            {"command/decreasePrio", {"torrents", "decreasePrio", nullptr}},
-            {"command/topPrio", {"torrents", "topPrio", nullptr}},
-            {"command/bottomPrio", {"torrents", "bottomPrio", nullptr}},
-            {"command/setLocation", {"torrents", "setLocation", nullptr}},
-            {"command/setAutoTMM", {"torrents", "setAutoManagement", nullptr}},
-            {"command/setSuperSeeding", {"torrents", "setSuperSeeding", nullptr}},
-            {"command/setForceStart", {"torrents", "setForceStart", nullptr}},
-            {"command/toggleSequentialDownload", {"torrents", "toggleSequentialDownload", nullptr}},
-            {"command/toggleFirstLastPiecePrio", {"torrents", "toggleFirstLastPiecePrio", nullptr}},
-
-            {"query/transferInfo", {"transfer", "info", nullptr}},
-            {"command/alternativeSpeedLimitsEnabled", {"transfer", "speedLimitsMode", nullptr}},
-            {"command/toggleAlternativeSpeedLimits", {"transfer", "toggleSpeedLimitsMode", nullptr}},
-            {"command/getGlobalUpLimit", {"transfer", "uploadLimit", nullptr}},
-            {"command/getGlobalDlLimit", {"transfer", "downloadLimit", nullptr}},
-            {"command/setGlobalUpLimit", {"transfer", "setUploadLimit", nullptr}},
-            {"command/setGlobalDlLimit", {"transfer", "setDownloadLimit", nullptr}}
-        };
-
-        const QString legacyAction {match.captured(QLatin1String("action"))};
-        const APICompatInfo compatInfo = APICompatMapping.value(legacyAction);
-
-        scope = compatInfo.scope;
-        action = compatInfo.action;
-        if (compatInfo.convertFunc)
-            compatInfo.convertFunc();
-
-        const QString hash {match.captured(QLatin1String("hash"))};
-        if (!hash.isEmpty())
-            m_params[QLatin1String("hash")] = hash;
-
-        return true;
-    };
-
-    if (!findAPICall())
-        findLegacyAPICall();
-
-    APIController *controller = m_apiControllers.value(scope);
-    if (!controller) {
-        if (request().path == QLatin1String("/version/api")) {
-            print(QString::number(COMPAT_API_VERSION), Http::CONTENT_TYPE_TXT);
-            return;
-        }
-
-        if (request().path == QLatin1String("/version/api_min")) {
-            print(QString::number(COMPAT_API_VERSION_MIN), Http::CONTENT_TYPE_TXT);
-            return;
-        }
-
-        if (request().path == QLatin1String("/version/qbittorrent")) {
-            print(QString(QBT_VERSION), Http::CONTENT_TYPE_TXT);
-            return;
-        }
-
-        sendWebUIFile();
+        if (scope == u"auth")
+            controller = m_authController;
+        else
+            throw NotFoundHTTPError();
     }
-    else {
-        if (!session() && !isPublicAPI(scope, action))
-            throw ForbiddenHTTPError();
 
-        DataMap data;
-        for (const Http::UploadedFile &torrent : request().files)
-            data[torrent.filename] = torrent.data;
+    // Filter HTTP methods
+    const QSet<QString> defaultAllowedMethods {
+            Http::HEADER_REQUEST_METHOD_GET,
+            Http::HEADER_REQUEST_METHOD_POST,
+            Http::HEADER_REQUEST_METHOD_HEAD};
+    const auto allowedMethodIter = m_allowedMethod.constFind({scope, action});
+    if (allowedMethodIter == m_allowedMethod.cend())
+    {
+        // by default allow GET, POST and HEAD methods
+        if (!defaultAllowedMethods.contains(m_request.method))
+            throw MethodNotAllowedHTTPError();
+    }
+    else
+    {
+        if (*allowedMethodIter != m_request.method)
+            throw MethodNotAllowedHTTPError();
+    }
 
-        try {
-            const QVariant result = controller->run(action, m_params, data);
-            switch (result.userType()) {
-            case QMetaType::QString:
-                print(result.toString(), Http::CONTENT_TYPE_TXT);
+    QHash<QString, QString> params;
+    if ((m_request.method == Http::HEADER_REQUEST_METHOD_GET)
+        || (m_request.method == Http::HEADER_REQUEST_METHOD_HEAD))
+    {
+        params.reserve(m_request.query.size());
+        for (auto iter = m_request.query.cbegin(); iter != m_request.query.cend(); ++iter)
+            params.insert(iter.key(), QString::fromUtf8(iter.value()));
+    }
+    else
+    {
+        params = m_request.posts;
+    }
+
+    try
+    {
+        const APIResult apiResult = controller->run(action, params, request().files);
+        if (std::holds_alternative<StreamFileAPIResult>(apiResult))
+        {
+            const auto result = std::get<StreamFileAPIResult>(apiResult);
+            responseWriter.streamFile(result.filePath, commonHeaders);
+            return;
+        }
+
+        Http::Response response {.headers = commonHeaders};
+
+        if (m_cookieBasedSessionStateChange == SessionStateChange::Start)
+        {
+            setSessionCookie(response.headers);
+        }
+        else if (m_cookieBasedSessionStateChange == SessionStateChange::End)
+        {
+            QNetworkCookie cookie {m_sessionCookieName.toLatin1()};
+            cookie.setPath(u"/"_s);
+            cookie.setExpirationDate(QDateTime::currentDateTime().addDays(-1));
+            response.headers.insert(Http::HEADER_SET_COOKIE, QString::fromLatin1(cookie.toRawForm()));
+        }
+
+        const auto result = std::get<RegularAPIResult>(apiResult);
+        if (result.data.isNull())
+        {
+            response.status = {.code = 204};
+        }
+        else
+        {
+            switch (result.status)
+            {
+            case APIStatus::Async:
+                response.status = {.code = 202};
                 break;
+            case APIStatus::Ok:
+                response.status = {.code = 200};
+                break;
+            }
+
+            switch (result.data.userType())
+            {
             case QMetaType::QJsonDocument:
-                print(result.toJsonDocument().toJson(QJsonDocument::Compact), Http::CONTENT_TYPE_JSON);
+                response.headers.insert(Http::HEADER_CONTENT_TYPE, Http::CONTENT_TYPE_JSON);
+                response.content = result.data.toJsonDocument().toJson(QJsonDocument::Compact);
                 break;
+            case QMetaType::QByteArray:
+                response.headers.insert(Http::HEADER_CONTENT_TYPE, (!result.mimeType.isEmpty() ? result.mimeType : Http::CONTENT_TYPE_TXT));
+                if (!result.filename.isEmpty())
+                    response.headers.insert(Http::HEADER_CONTENT_DISPOSITION, u"attachment; filename=\"%1\""_s.arg(result.filename));
+                response.content = result.data.toByteArray();
+                break;
+            case QMetaType::QString:
             default:
-                print(result.toString(), Http::CONTENT_TYPE_TXT);
+                response.headers.insert(Http::HEADER_CONTENT_TYPE, Http::CONTENT_TYPE_TXT);
+                response.content = result.data.toString().toUtf8();
                 break;
             }
         }
-        catch (const APIError &error) {
-            // re-throw as HTTPError
-            switch (error.type()) {
-            case APIErrorType::AccessDenied:
-                throw ForbiddenHTTPError(error.message());
-            case APIErrorType::BadData:
-                throw UnsupportedMediaTypeHTTPError(error.message());
-            case APIErrorType::BadParams:
-                throw BadRequestHTTPError(error.message());
-            case APIErrorType::Conflict:
-                throw ConflictHTTPError(error.message());
-            case APIErrorType::NotFound:
-                throw NotFoundHTTPError(error.message());
-            default:
-                Q_ASSERT(false);
-            }
+
+        responseWriter.setResponse(response);
+    }
+    catch (const APIError &error)
+    {
+        // re-throw as HTTPError
+        switch (error.type())
+        {
+        case APIErrorType::AccessDenied:
+            throw ForbiddenHTTPError(error.message());
+        case APIErrorType::BadData:
+            throw UnsupportedMediaTypeHTTPError(error.message());
+        case APIErrorType::BadParams:
+            throw BadRequestHTTPError(error.message());
+        case APIErrorType::Conflict:
+            throw ConflictHTTPError(error.message());
+        case APIErrorType::NotFound:
+            throw NotFoundHTTPError(error.message());
+        case APIErrorType::Unauthorized:
+            throw UnauthorizedHTTPError(error.message());
+        default:
+            Q_UNREACHABLE();
+            break;
         }
     }
 }
 
 void WebApplication::configure()
 {
-    const auto pref = Preferences::instance();
+    const auto *pref = Preferences::instance();
 
-    m_domainList = pref->getServerDomains().split(';', QString::SkipEmptyParts);
-    std::for_each(m_domainList.begin(), m_domainList.end(), [](QString &entry) { entry = entry.trimmed(); });
-
-    const QString rootFolder = Utils::Fs::expandPathAbs(
-                !pref->isAltWebUiEnabled() ? WWW_FOLDER : pref->getWebUiRootFolder());
-    if (rootFolder != m_rootFolder) {
-        m_translatedFiles.clear();
+    const bool isAltUIUsed = pref->isAltWebUIEnabled();
+    const Path rootFolder = (!isAltUIUsed ? Path(WWW_FOLDER) : pref->getWebUIRootFolder());
+    if ((isAltUIUsed != m_isAltUIUsed) || (rootFolder != m_rootFolder))
+    {
+        m_isAltUIUsed = isAltUIUsed;
         m_rootFolder = rootFolder;
+        m_translatedFiles.clear();
+        if (!m_isAltUIUsed)
+            LogMsg(tr("Using built-in WebUI."));
+        else
+            LogMsg(tr("Using custom WebUI. Location: \"%1\".").arg(m_rootFolder.toString()));
     }
 
     const QString newLocale = pref->getLocale();
-    if (m_currentLocale != newLocale) {
+    if (m_currentLocale != newLocale)
+    {
         m_currentLocale = newLocale;
         m_translatedFiles.clear();
+
+        m_translationFileLoaded = m_translator.load((m_rootFolder / Path(u"translations/webui_"_s) + newLocale).data());
+        if (m_translationFileLoaded)
+        {
+            LogMsg(tr("WebUI translation for selected locale (%1) has been successfully loaded.")
+                   .arg(newLocale));
+        }
+        else
+        {
+            LogMsg(tr("Couldn't load WebUI translation for selected locale (%1).").arg(newLocale), Log::WARNING);
+        }
     }
 
-    m_isClickjackingProtectionEnabled = pref->isWebUiClickjackingProtectionEnabled();
-    m_isCSRFProtectionEnabled = pref->isWebUiCSRFProtectionEnabled();
-    m_isHttpsEnabled = pref->isWebUiHttpsEnabled();
-}
+    m_isLocalAuthEnabled = pref->isWebUILocalAuthEnabled();
+    m_isAuthSubnetWhitelistEnabled = pref->isWebUIAuthSubnetWhitelistEnabled();
+    m_authSubnetWhitelist = pref->getWebUIAuthSubnetWhitelist();
+    m_loggedAuthBypassMisses.clear();
+    m_loggedUntrustedReverseProxies.clear();
+    m_sessionTimeout = std::chrono::seconds(pref->getWebUISessionTimeout());
+    m_sessionsCountLimit = std::max(0, pref->getWebUISessionsCountLimit());
+    m_sessionCookieName = SESSION_COOKIE_NAME_PREFIX + QString::number(pref->getWebUIPort());
 
-void WebApplication::registerAPIController(const QString &scope, APIController *controller)
-{
-    Q_ASSERT(controller);
-    Q_ASSERT(!m_apiControllers.value(scope));
+    // all sessions need to update the cookie expiration date
+    for (WebSession *session : asConst(m_sessions))
+    {
+        if (session->type() == WebSessionType::CookieBased)
+            static_cast<CookieBasedWebSession *>(session)->setCookieRefreshTime(0s);
+    }
 
-    m_apiControllers[scope] = controller;
+    m_serverDomains.clear();
+    const QStringList domains = pref->getServerDomains().split(u';', Qt::SkipEmptyParts);
+    m_serverDomains.reserve(domains.size());
+    for (const QString &domain : domains)
+    {
+        // regex must be anchored
+        const QString expr = QRegularExpression::wildcardToRegularExpression(domain.trimmed(), QRegularExpression::NonPathWildcardConversion);
+        m_serverDomains.emplace_back(expr, QRegularExpression::CaseInsensitiveOption);
+    }
+
+    m_isCSRFProtectionEnabled = pref->isWebUICSRFProtectionEnabled();
+    m_isSecureCookieEnabled = pref->isWebUISecureCookieEnabled();
+    m_isHostHeaderValidationEnabled = pref->isWebUIHostHeaderValidationEnabled();
+    m_isHttpsEnabled = pref->isWebUIHttpsEnabled();
+
+    m_prebuiltHeaders.clear();
+    m_prebuiltHeaders.insert(Http::HEADER_X_XSS_PROTECTION, u"1; mode=block"_s);
+    m_prebuiltHeaders.insert(Http::HEADER_X_CONTENT_TYPE_OPTIONS, u"nosniff"_s);
+
+    if (!m_isAltUIUsed)
+    {
+        m_prebuiltHeaders.insert(Http::HEADER_CROSS_ORIGIN_OPENER_POLICY, u"same-origin"_s);
+        m_prebuiltHeaders.insert(Http::HEADER_REFERRER_POLICY, u"same-origin"_s);
+    }
+
+    const bool isClickjackingProtectionEnabled = pref->isWebUIClickjackingProtectionEnabled();
+    if (isClickjackingProtectionEnabled)
+        m_prebuiltHeaders.insert(Http::HEADER_X_FRAME_OPTIONS, u"SAMEORIGIN"_s);
+
+    const QString contentSecurityPolicy =
+        (m_isAltUIUsed
+            ? QString()
+            : u"default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; form-action 'self'; frame-src 'self' blob:;"_s)
+        + (isClickjackingProtectionEnabled ? u" frame-ancestors 'self';"_s : QString())
+        + (m_isHttpsEnabled ? u" upgrade-insecure-requests;"_s : QString());
+    if (!contentSecurityPolicy.isEmpty())
+        m_prebuiltHeaders.insert(Http::HEADER_CONTENT_SECURITY_POLICY, contentSecurityPolicy);
+
+    if (pref->isWebUICustomHTTPHeadersEnabled())
+    {
+        const QString customHeaders = pref->getWebUICustomHTTPHeaders();
+        const QList<QStringView> customHeaderLines = QStringView(customHeaders).trimmed().split(u'\n', Qt::SkipEmptyParts);
+
+        for (const QStringView line : customHeaderLines)
+        {
+            const qsizetype idx = line.indexOf(u':');
+            if (idx < 0)
+            {
+                // require separator `:` to be present even if `value` field can be empty
+                LogMsg(tr("Missing ':' separator in WebUI custom HTTP header: \"%1\"").arg(line.toString()), Log::WARNING);
+                continue;
+            }
+
+            const QString header = line.first(idx).trimmed().toString();
+            const QString value = line.sliced(idx + 1).trimmed().toString();
+            m_prebuiltHeaders.insert(header, value);
+        }
+    }
+
+    m_isReverseProxySupportEnabled = pref->isWebUIReverseProxySupportEnabled();
+    if (m_isReverseProxySupportEnabled)
+    {
+        const QStringList proxyList = pref->getWebUITrustedReverseProxiesList().split(u';', Qt::SkipEmptyParts);
+
+        m_trustedReverseProxyList.clear();
+        m_trustedReverseProxyList.reserve(proxyList.size());
+
+        for (QString proxy : proxyList)
+        {
+            if (!proxy.contains(u'/'))
+            {
+                const QAbstractSocket::NetworkLayerProtocol protocol = QHostAddress(proxy).protocol();
+                if (protocol == QAbstractSocket::IPv4Protocol)
+                {
+                    proxy.append(u"/32");
+                }
+                else if (protocol == QAbstractSocket::IPv6Protocol)
+                {
+                    proxy.append(u"/128");
+                }
+            }
+
+            const std::optional<Utils::Net::Subnet> subnet = Utils::Net::parseSubnet(proxy);
+            if (subnet)
+                m_trustedReverseProxyList.push_back(subnet.value());
+            else
+                LogMsg(tr("WebUI: Invalid trusted reverse proxy: \"%1\"").arg(proxy), Log::WARNING);
+        }
+
+        if (m_trustedReverseProxyList.isEmpty())
+        {
+            m_isReverseProxySupportEnabled = false;
+            LogMsg(tr("WebUI: Reverse proxy support is disabled because the trusted proxy list has no valid entries."), Log::WARNING);
+        }
+    }
+
+    if (const QString apiKey = pref->getWebUIApiKey(); apiKey.isEmpty() || Utils::APIKey::isValid(apiKey))
+        m_apiKey = apiKey;
 }
 
 void WebApplication::declarePublicAPI(const QString &apiPath)
@@ -460,157 +639,263 @@ void WebApplication::declarePublicAPI(const QString &apiPath)
     m_publicAPIs << apiPath;
 }
 
-void WebApplication::sendFile(const QString &path)
+void WebApplication::sendFile(const Path &path, const Http::HeaderMap &commonHeaders, Http::ResponseWriter &responseWriter)
 {
-    const QDateTime lastModified {QFileInfo(path).lastModified()};
+    const QDateTime lastModified = Utils::Fs::lastModified(path);
+
+    Http::Response response {.status = {.code = 200}, .headers = commonHeaders};
 
     // find translated file in cache
-    auto it = m_translatedFiles.constFind(path);
-    if ((it != m_translatedFiles.constEnd()) && (lastModified <= (*it).lastModified)) {
-        const QString mimeName {QMimeDatabase().mimeTypeForFileNameAndData(path, (*it).data).name()};
-        print((*it).data, mimeName);
-        header(Http::HEADER_CACHE_CONTROL, getCachingInterval(mimeName));
+    if (const auto it = m_translatedFiles.constFind(path);
+        (it != m_translatedFiles.constEnd()) && (lastModified <= it->lastModified))
+    {
+        response.headers.insert(Http::HEADER_CONTENT_TYPE, it->mimeType);
+        response.headers.insert(Http::HEADER_CACHE_CONTROL, getCachingInterval(it->mimeType));
+        response.content = it->data;
+        responseWriter.setResponse(response);
         return;
     }
 
-    QFile file {path};
-    if (!file.open(QIODevice::ReadOnly)) {
-        qDebug("File %s was not found!", qUtf8Printable(path));
-        throw NotFoundHTTPError();
+    const auto readResult = Utils::IO::readFile(path, MAX_ALLOWED_FILESIZE);
+    if (!readResult)
+    {
+        const QString message = tr("Web server error. %1").arg(readResult.error().message);
+
+        switch (readResult.error().status)
+        {
+        case Utils::IO::ReadError::NotExist:
+            qDebug("%s", qUtf8Printable(message));
+            // don't write log messages here to avoid exhausting the disk space
+            throw NotFoundHTTPError();
+
+        case Utils::IO::ReadError::ExceedSize:
+            qWarning("%s", qUtf8Printable(message));
+            LogMsg(message, Log::WARNING);
+            throw InternalServerErrorHTTPError(readResult.error().message);
+
+        case Utils::IO::ReadError::Failed:
+        case Utils::IO::ReadError::SizeMismatch:
+            LogMsg(message, Log::WARNING);
+            throw InternalServerErrorHTTPError(readResult.error().message);
+        }
+
+        throw InternalServerErrorHTTPError(tr("Web server error. Unknown error."));
     }
 
-    if (file.size() > MAX_ALLOWED_FILESIZE) {
-        qWarning("%s: exceeded the maximum allowed file size!", qUtf8Printable(path));
-        throw InternalServerErrorHTTPError(tr("Exceeded the maximum allowed file size (%1)!")
-                                           .arg(Utils::Misc::friendlyUnit(MAX_ALLOWED_FILESIZE)));
-    }
+    QByteArray data = readResult.value();
+    const QMimeType mimeType = QMimeDatabase().mimeTypeForFileNameAndData(path.data(), data);
+    const bool isTranslatable = mimeType.inherits(u"text/plain"_s);
 
-    QByteArray data {file.readAll()};
-    file.close();
+    if (isTranslatable)
+    {
+        auto dataStr = QString::fromUtf8(data);
+        // Translate the file
+        translateDocument(dataStr);
 
-    const QMimeType mimeType {QMimeDatabase().mimeTypeForFileNameAndData(path, data)};
-    const bool isTranslatable {mimeType.inherits(QLatin1String("text/plain"))};
+        // Add the language options
+        if (path == (m_rootFolder / Path(PRIVATE_FOLDER) / Path(u"views/preferences.html"_s)))
+            dataStr.replace(u"${LANGUAGE_OPTIONS}"_s, createLanguagesOptionsHtml());
 
-    // Translate the file
-    if (isTranslatable) {
-        QString dataStr {data};
-        translateDocument(m_currentLocale, dataStr);
         data = dataStr.toUtf8();
-
-        m_translatedFiles[path] = {data, lastModified}; // caching translated file
+        m_translatedFiles[path] = {data, mimeType.name(), lastModified}; // caching translated file
     }
 
-    print(data, mimeType.name());
-    header(Http::HEADER_CACHE_CONTROL, getCachingInterval(mimeType.name()));
+    response.headers.insert(Http::HEADER_CONTENT_TYPE, mimeType.name());
+    response.headers.insert(Http::HEADER_CACHE_CONTROL, getCachingInterval(mimeType.name()));
+    response.content = data;
+    responseWriter.setResponse(response);
 }
 
-Http::Response WebApplication::processRequest(const Http::Request &request, const Http::Environment &env)
+void WebApplication::processRequest(const Http::Request &request, const Http::Environment &env, Http::ResponseWriter &responseWriter)
 {
     m_currentSession = nullptr;
     m_request = request;
     m_env = env;
-    m_params.clear();
-    if (m_request.method == Http::METHOD_GET) {
-        // Parse GET parameters
-        using namespace Utils::ByteArray;
-        for (const QByteArray &param : copyAsConst(splitToViews(m_request.query, "&"))) {
-            const int sepPos = param.indexOf('=');
-            if (sepPos <= 0) continue; // ignores params without name
+    m_cookieBasedSessionStateChange = SessionStateChange::None;
 
-            const QString paramName {QString::fromUtf8(param.constData(), sepPos)};
-            const int valuePos = sepPos + 1;
-            const QString paramValue {
-                QString::fromUtf8(param.constData() + valuePos, param.size() - valuePos)};
-            m_params[paramName] = paramValue;
-        }
-    }
-    else {
-        m_params = m_request.posts;
-    }
+    const QString authHeader = m_request.headers.value(Http::HEADER_AUTHORIZATION);
+    const auto [authScheme, authData] = parseAuthorizationHeader(authHeader);
+    const QString apiKeyHeader = m_request.headers.value(Http::HEADER_X_API_KEY);
+    const bool isUsingApiKey = !apiKeyHeader.isEmpty() || (authScheme.compare(BEARER_AUTH, Qt::CaseInsensitive) == 0);
 
-    // clear response
-    clear();
+    Http::HeaderMap commonHeaders = m_prebuiltHeaders;
 
-    try {
+    try
+    {
         // block suspicious requests
-        if ((m_isCSRFProtectionEnabled && isCrossSiteRequest(m_request))
-            || !validateHostHeader(m_domainList)) {
+        // CSRF check is skipped for the webroot so that cross-origin hyperlinks to
+        // the WebUI succeed; the root document is static and has no side effects.
+        const bool isWebRoot = (request.path == u"/") || (request.path == INDEX_HTML);
+        if ((!isUsingApiKey && m_isCSRFProtectionEnabled && !isWebRoot && isCrossSiteRequest(m_request))
+            || (m_isHostHeaderValidationEnabled && !validateHostHeader()))
+        {
             throw UnauthorizedHTTPError();
         }
 
-        sessionInitialize();
-        doProcessRequest();
-    }
-    catch (const HTTPError &error) {
-        status(error.statusCode(), error.statusText());
-        if (!error.message().isEmpty())
-            print(error.message(), Http::CONTENT_TYPE_TXT);
-    }
+        // reverse proxy resolve client address
+        m_clientAddress = resolveClientAddress();
+        if (m_isReverseProxySupportEnabled)
+        {
+            const bool isUntrustedReverseProxy = !m_request.headers.value(Http::HEADER_X_FORWARDED_FOR).isEmpty()
+                && !Utils::Net::isIPInSubnets(m_env.clientAddress, m_trustedReverseProxyList);
+            if (isUntrustedReverseProxy)
+                logUntrustedReverseProxy();
+        }
 
-    header(Http::HEADER_X_XSS_PROTECTION, "1; mode=block");
-    header(Http::HEADER_X_CONTENT_TYPE_OPTIONS, "nosniff");
+        if (isUsingApiKey)
+        {
+            apiKeySessionInitialize(!apiKeyHeader.isEmpty() ? apiKeyHeader : authData);
+            if (!m_currentSession)
+            {
+                commonHeaders.insert(Http::HEADER_WWW_AUTHENTICATE, BEARER_AUTH_CHALLENGE);
+                throw UnauthorizedHTTPError();
+            }
+        }
+        else
+        {
+            cookieSessionInitialize(authScheme, authData);
+            if (m_currentSession)
+                setSessionCookie(commonHeaders);
+        }
 
-    QString csp = QLatin1String("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; object-src 'none'; form-action 'self';");
-    if (m_isClickjackingProtectionEnabled) {
-        header(Http::HEADER_X_FRAME_OPTIONS, "SAMEORIGIN");
-        csp += QLatin1String(" frame-ancestors 'self';");
+        if (request.path.startsWith(API_PATH))
+        {
+            const QString endpoint = request.path.sliced(API_PATH.size());
+
+            if (isUsingApiKey && (endpoint.startsWith(u"auth/")))
+                throw ForbiddenHTTPError();
+
+            processAPIRequest(endpoint, commonHeaders, responseWriter);
+        }
+        else
+        {
+            if (isUsingApiKey)
+                throw NotFoundHTTPError();
+
+            sendWebUIFile(commonHeaders, responseWriter);
+        }
     }
-    if (m_isHttpsEnabled) {
-        csp += QLatin1String(" upgrade-insecure-requests;");
+    catch (const HTTPError &error)
+    {
+        const Http::ResponseStatus &errorStatus = error.status();
+        Http::Response response {.status = errorStatus, .headers = commonHeaders};
+        response.headers.insert(Http::HEADER_CONTENT_TYPE, Http::CONTENT_TYPE_TXT);
+        response.content = (!error.message().isEmpty() ? error.message() : errorStatus.text).toUtf8();
+        responseWriter.setResponse(response);
     }
-
-    header(Http::HEADER_CONTENT_SECURITY_POLICY, csp);
-
-    return response();
 }
 
 QString WebApplication::clientId() const
 {
-    return env().clientAddress.toString();
+    return m_clientAddress.toString();
 }
 
-void WebApplication::sessionInitialize()
+void WebApplication::setSessionCookie(Http::HeaderMap &headers)
+{
+    Q_ASSERT(m_currentSession && (m_currentSession->type() == WebSessionType::CookieBased));
+
+    auto *currentSession = static_cast<CookieBasedWebSession *>(m_currentSession);
+    if (currentSession->shouldRefreshCookie())
+    {
+        // 'Permanent Cookie' still require an expiration date so set it to a date in the distant future
+        const std::chrono::seconds cookieExpireDuration = (m_sessionTimeout > 0s) ? m_sessionTimeout : std::chrono::years(1);
+        QNetworkCookie cookie {m_sessionCookieName.toLatin1(), currentSession->id().toLatin1()};
+        cookie.setExpirationDate(QDateTime::currentDateTime().addDuration(cookieExpireDuration));
+        cookie.setHttpOnly(true);
+        cookie.setSecure(m_isSecureCookieEnabled && isOriginTrustworthy());  // [rfc6265] 4.1.2.5. The Secure Attribute
+        cookie.setPath(u"/"_s);
+        if (m_isCSRFProtectionEnabled)
+            cookie.setSameSitePolicy(QNetworkCookie::SameSite::Lax);
+        else if (cookie.isSecure())
+            cookie.setSameSitePolicy(QNetworkCookie::SameSite::None);
+        headers.insert(Http::HEADER_SET_COOKIE, QString::fromLatin1(cookie.toRawForm()));
+        currentSession->setCookieRefreshTime(cookieExpireDuration);
+    }
+}
+
+void WebApplication::cookieSessionInitialize(const QString &authScheme, const QString &authData)
 {
     Q_ASSERT(!m_currentSession);
 
-    const QString sessionId {parseCookie(m_request.headers.value(QLatin1String("cookie"))).value(C_SID)};
+    bool hasStaleSessionCookie = false;
+    if (const QString sessionId = parseCookie(m_request.headers.value(Http::HEADER_COOKIE)).value(m_sessionCookieName);
+        !sessionId.isEmpty())
+    {
+        if (WebSession *session = m_sessions.value(sessionId))
+        {
+            Q_ASSERT(session->type() == WebSessionType::CookieBased);
+            if (session->type() != WebSessionType::CookieBased) [[unlikely]]
+                return;
 
-    // TODO: Additional session check
-
-    if (!sessionId.isEmpty()) {
-        m_currentSession = m_sessions.value(sessionId);
-        if (m_currentSession) {
-            const qint64 now = QDateTime::currentMSecsSinceEpoch() / 1000;
-            if ((now - m_currentSession->m_timestamp) > INACTIVE_TIME) {
-                // session is outdated - removing it
-                delete m_sessions.take(sessionId);
-                m_currentSession = nullptr;
-            }
-            else {
+            if (!session->hasExpired(m_sessionTimeout))
+            {
+                m_currentSession = session;
                 m_currentSession->updateTimestamp();
             }
+            else
+            {
+                // session is outdated - removing it
+                delete m_sessions.take(sessionId);
+            }
         }
-        else {
-            qDebug() << Q_FUNC_INFO << "session does not exist!";
-        }
+
+        hasStaleSessionCookie = !m_currentSession;
     }
 
-    if (!m_currentSession && !isAuthNeeded())
-        sessionStart();
+    if (!m_currentSession)
+    {
+        if (!isAuthNeeded())
+        {
+            sessionStart();
+        }
+        else if (authScheme.compare(BASIC_AUTH, Qt::CaseInsensitive) == 0)
+        {
+            // clients that ignore 'Set-Cookie' must log in again, or they start a new session on every request
+            if (hasStaleSessionCookie && !canRestartSessionViaBasicAuth())
+                return;
+
+            if (!validateBasicAuth(authData))
+                throw UnauthorizedHTTPError();
+
+            sessionStart();
+        }
+    }
+}
+
+void WebApplication::apiKeySessionInitialize(const QString &apiKey)
+{
+    Q_ASSERT(!m_currentSession);
+
+    if (m_apiKey.isEmpty())
+        return;
+
+    if (Utils::Password::slowEquals(apiKey.toLatin1(), m_apiKey.toLatin1()))
+    {
+        if (WebSession *session = m_sessions.value(apiKey))
+        {
+            Q_ASSERT(session->type() == WebSessionType::APIKeyBased);
+            if (session->type() != WebSessionType::APIKeyBased) [[unlikely]]
+                return;
+
+            m_currentSession = session;
+            m_currentSession->updateTimestamp();
+        }
+        else
+        {
+            sessionStartImpl(apiKey, WebSessionType::APIKeyBased);
+        }
+    }
 }
 
 QString WebApplication::generateSid() const
 {
     QString sid;
 
-    do {
-        const size_t size = 6;
-        quint32 tmp[size];
-
-        for (size_t i = 0; i < size; ++i)
-            tmp[i] = Utils::Random::rand();
-
-        sid = QByteArray::fromRawData(reinterpret_cast<const char *>(tmp), sizeof(quint32) * size).toBase64();
+    do
+    {
+        const quint32 tmp[] = {Utils::Random::rand(), Utils::Random::rand(), Utils::Random::rand()
+                , Utils::Random::rand(), Utils::Random::rand(), Utils::Random::rand()};
+        sid = QString::fromLatin1(QByteArray::fromRawData(reinterpret_cast<const char *>(tmp), sizeof(tmp)).toBase64());
     }
     while (m_sessions.contains(sid));
 
@@ -619,106 +904,207 @@ QString WebApplication::generateSid() const
 
 bool WebApplication::isAuthNeeded()
 {
-    qDebug("Checking auth rules against client address %s", qPrintable(m_env.clientAddress.toString()));
-    const Preferences *pref = Preferences::instance();
-    if (!pref->isWebUiLocalAuthEnabled() && Utils::Net::isLoopbackAddress(m_env.clientAddress))
+    if (!m_isLocalAuthEnabled && m_clientAddress.isLoopback())
         return false;
-    if (pref->isWebUiAuthSubnetWhitelistEnabled() && Utils::Net::isIPInRange(m_env.clientAddress, pref->getWebUiAuthSubnetWhitelist()))
-        return false;
+    if (m_isAuthSubnetWhitelistEnabled)
+    {
+        if (Utils::Net::isIPInSubnets(m_clientAddress, m_authSubnetWhitelist))
+            return false;
+
+        logAuthBypassMiss();
+    }
     return true;
+}
+
+void WebApplication::logUntrustedReverseProxy()
+{
+    if (!canLogClientDiagnostic(m_loggedUntrustedReverseProxies, m_clientAddress))
+        return;
+
+    LogMsg(tr("WebUI: The forwarded client address was ignored. Request source IP: '%1'. Reason: Request source IP is not in the trusted reverse proxy list.")
+            .arg(m_env.clientAddress.toString()), Log::WARNING);
+    markClientDiagnosticLogged(m_loggedUntrustedReverseProxies, m_clientAddress);
+}
+
+void WebApplication::logAuthBypassMiss()
+{
+    if (!canLogClientDiagnostic(m_loggedAuthBypassMisses, m_clientAddress))
+        return;
+
+    const QString msg = (m_clientAddress == m_env.clientAddress)
+        ? tr("WebUI: Authentication is required. Client address: '%1'. Reason: Client address does not match any whitelisted IP subnet.").arg(clientId())
+        : tr("WebUI: Authentication is required. Client address: '%1'. Reverse proxy: '%2'. Reason: Client address does not match any whitelisted IP subnet.")
+            .arg(clientId(), m_env.clientAddress.toString());
+    LogMsg(msg);
+    markClientDiagnosticLogged(m_loggedAuthBypassMisses, m_clientAddress);
 }
 
 bool WebApplication::isPublicAPI(const QString &scope, const QString &action) const
 {
-    return m_publicAPIs.contains(QString::fromLatin1("%1/%2").arg(scope, action));
+    return m_publicAPIs.contains(u"%1/%2"_s.arg(scope, action));
 }
 
 void WebApplication::sessionStart()
 {
+    sessionStartImpl(generateSid(), WebSessionType::CookieBased);
+}
+
+void WebApplication::sessionStartImpl(const QString &sessionId, const WebSessionType sessionType)
+{
     Q_ASSERT(!m_currentSession);
 
     // remove outdated sessions
-    const qint64 now = QDateTime::currentMSecsSinceEpoch() / 1000;
-    foreach (const auto session, m_sessions) {
-        if ((now - session->timestamp()) > INACTIVE_TIME)
-            delete m_sessions.take(session->id());
+    Algorithm::removeIf(m_sessions, [this](const QString &, const WebSession *session)
+    {
+        if (session->hasExpired(m_sessionTimeout))
+        {
+            delete session;
+            return true;
+        }
+
+        return false;
+    });
+
+    if (m_sessionsCountLimit > 0)
+    {
+        while (m_sessions.size() >= m_sessionsCountLimit)
+        {
+            const auto coldSessionIter = std::ranges::min_element(m_sessions
+                    , [](const WebSession *lhs, const WebSession *rhs)
+            {
+                return lhs->timestamp() < rhs->timestamp();
+            });
+            delete *coldSessionIter;
+            m_sessions.erase(coldSessionIter);
+        }
     }
 
-    m_currentSession = new WebSession(generateSid());
+    m_currentSession = WebSession::create(sessionType, sessionId);
     m_sessions[m_currentSession->id()] = m_currentSession;
+    if (sessionType == WebSessionType::CookieBased)
+        m_cookieBasedSessionStateChange = SessionStateChange::Start;
 
-    QNetworkCookie cookie(C_SID, m_currentSession->id().toUtf8());
-    cookie.setHttpOnly(true);
-    cookie.setPath(QLatin1String("/"));
-    header(Http::HEADER_SET_COOKIE, cookie.toRawForm());
+    m_currentSession->registerAPIController(u"app"_s, [app = app(), parent = m_currentSession] { return new AppController(app, parent); });
+    m_currentSession->registerAPIController(u"log"_s, [app = app(), parent = m_currentSession] { return new LogController(app, parent); });
+    m_currentSession->registerAPIController(u"rss"_s, [app = app(), parent = m_currentSession] { return new RSSController(app, parent); });
+    m_currentSession->registerAPIController(u"torrents"_s, [app = app(), parent = m_currentSession] { return new TorrentsController(app, parent); });
+    m_currentSession->registerAPIController(u"transfer"_s, [app = app(), parent = m_currentSession] { return new TransferController(app, parent); });
+    m_currentSession->registerAPIController(u"clientdata"_s
+            , [app = app(), parent = m_currentSession, clientDataStorage = m_clientDataStorage]
+    {
+        return new ClientDataController(clientDataStorage, app, parent);
+    });
+    m_currentSession->registerAPIController(u"torrentcreator"_s
+            , [app = app(), parent = m_currentSession, torrentCreationManager = m_torrentCreationManager]
+    {
+        return new TorrentCreatorController(torrentCreationManager, app, parent);
+    });
+    m_currentSession->registerAPIController(u"search"_s
+            , [app = app(), parent = m_currentSession, searchJobManager = m_searchJobManager]
+    {
+        return new SearchController(searchJobManager, app, parent);
+    });
+    m_currentSession->registerAPIController(u"sync"_s
+            , [app = app(), parent = m_currentSession, btSession = BitTorrent::Session::instance()]
+    {
+        auto *syncController = new SyncController(app, parent);
+        syncController->updateFreeDiskSpace(btSession->freeDiskSpace());
+        connect(btSession, &BitTorrent::Session::freeDiskSpaceChecked, syncController, &SyncController::updateFreeDiskSpace);
+        return syncController;
+    });
 }
 
 void WebApplication::sessionEnd()
 {
     Q_ASSERT(m_currentSession);
 
-    QNetworkCookie cookie(C_SID);
-    cookie.setPath(QLatin1String("/"));
-    cookie.setExpirationDate(QDateTime::currentDateTime().addDays(-1));
-
+    if (m_currentSession->type() == WebSessionType::CookieBased)
+        m_cookieBasedSessionStateChange = SessionStateChange::End;
     delete m_sessions.take(m_currentSession->id());
     m_currentSession = nullptr;
+}
 
-    header(Http::HEADER_SET_COOKIE, cookie.toRawForm());
+bool WebApplication::isOriginTrustworthy() const
+{
+    // https://w3c.github.io/webappsec-secure-contexts/#is-origin-trustworthy
+
+    if (m_isReverseProxySupportEnabled)
+    {
+        const QString forwardedProto = request().headers.value(Http::HEADER_X_FORWARDED_PROTO);
+        if (forwardedProto.compare(u"https", Qt::CaseInsensitive) == 0)
+            return true;
+    }
+
+    if (m_isHttpsEnabled)
+        return true;
+
+    return false;
+}
+
+QString WebApplication::requestTargetOrigin(const Http::Request &request) const
+{
+    return m_isReverseProxySupportEnabled
+        ? request.headers.value(Http::HEADER_X_FORWARDED_HOST, request.headers.value(Http::HEADER_HOST))
+        : request.headers.value(Http::HEADER_HOST);
 }
 
 bool WebApplication::isCrossSiteRequest(const Http::Request &request) const
 {
     // https://www.owasp.org/index.php/Cross-Site_Request_Forgery_(CSRF)_Prevention_Cheat_Sheet#Verifying_Same_Origin_with_Standard_Headers
 
-    const auto isSameOrigin = [](const QUrl &left, const QUrl &right) -> bool
-    {
-        // [rfc6454] 5. Comparing Origins
-        return ((left.port() == right.port())
-                // && (left.scheme() == right.scheme())  // not present in this context
-                && (left.host() == right.host()));
-    };
+    const QString targetOrigin = requestTargetOrigin(request);
 
-    const QString targetOrigin = request.headers.value(Http::HEADER_X_FORWARDED_HOST, request.headers.value(Http::HEADER_HOST));
-    const QString originValue = request.headers.value(Http::HEADER_ORIGIN);
-    const QString refererValue = request.headers.value(Http::HEADER_REFERER);
-
-    if (originValue.isEmpty() && refererValue.isEmpty()) {
-        // owasp.org recommends to block this request, but doing so will inevitably lead Web API users to spoof headers
-        // so lets be permissive here
+    // owasp.org recommends to block requests without any of these headers, but doing so will inevitably lead Web API users
+    // to spoof headers so let's be permissive here (Web API clients don't send any of these headers)
+    const RequestOrigin::Result origin = RequestOrigin::classify(request, targetOrigin);
+    if (origin.type != RequestOrigin::Type::CrossOrigin)
         return false;
-    }
 
-    // sent with CORS requests, as well as with POST requests
-    if (!originValue.isEmpty()) {
-        const bool isInvalid = !isSameOrigin(urlFromHostHeader(targetOrigin), originValue);
-        if (isInvalid)
-            LogMsg(tr("WebUI: Origin header & Target origin mismatch! Source IP: '%1'. Origin header: '%2'. Target origin: '%3'")
-                   .arg(m_env.clientAddress.toString(), originValue, targetOrigin)
-                   , Log::WARNING);
-        return isInvalid;
-    }
-
-    if (!refererValue.isEmpty()) {
-        const bool isInvalid = !isSameOrigin(urlFromHostHeader(targetOrigin), refererValue);
-        if (isInvalid)
-            LogMsg(tr("WebUI: Referer header & Target origin mismatch! Source IP: '%1'. Referer header: '%2'. Target origin: '%3'")
-                   .arg(m_env.clientAddress.toString(), refererValue, targetOrigin)
-                   , Log::WARNING);
-        return isInvalid;
+    switch (origin.header)
+    {
+    case RequestOrigin::Header::SecFetchSite:
+        LogMsg(tr("WebUI: Cross-site request blocked. Source IP: '%1'. Sec-Fetch-Site header: '%2'. Target origin: '%3'")
+               .arg(m_env.clientAddress.toString(), origin.headerValue, targetOrigin)
+               , Log::WARNING);
+        break;
+    case RequestOrigin::Header::Origin:
+        LogMsg(tr("WebUI: Origin header & Target origin mismatch! Source IP: '%1'. Origin header: '%2'. Target origin: '%3'")
+               .arg(m_env.clientAddress.toString(), origin.headerValue, targetOrigin)
+               , Log::WARNING);
+        break;
+    case RequestOrigin::Header::Referer:
+        LogMsg(tr("WebUI: Referer header & Target origin mismatch! Source IP: '%1'. Referer header: '%2'. Target origin: '%3'")
+               .arg(m_env.clientAddress.toString(), origin.headerValue, targetOrigin)
+               , Log::WARNING);
+        break;
+    case RequestOrigin::Header::None:
+        break;
     }
 
     return true;
 }
 
-bool WebApplication::validateHostHeader(const QStringList &domains) const
+bool WebApplication::canRestartSessionViaBasicAuth() const
 {
-    const QUrl hostHeader = urlFromHostHeader(m_request.headers[Http::HEADER_HOST]);
+    if (!m_request.path.startsWith(API_PATH))
+        return true;
+
+    if (m_request.path.sliced(API_PATH.size()) == u"auth/login")
+        return true;
+
+    // browsers always store the renewed session cookie
+    return (RequestOrigin::classify(m_request, requestTargetOrigin(m_request)).type == RequestOrigin::Type::SameOrigin);
+}
+
+bool WebApplication::validateHostHeader() const
+{
+    const QUrl hostHeader = RequestOrigin::urlFromHostHeader(m_request.headers[Http::HEADER_HOST]);
     const QString requestHost = hostHeader.host();
 
     // (if present) try matching host header's port with local port
     const int requestPort = hostHeader.port();
-    if ((requestPort != -1) && (m_env.localPort != requestPort)) {
+    if ((requestPort != -1) && (m_env.localPort != requestPort))
+    {
         LogMsg(tr("WebUI: Invalid Host header, port mismatch. Request source IP: '%1'. Server port: '%2'. Received Host header: '%3'")
                .arg(m_env.clientAddress.toString()).arg(m_env.localPort)
                .arg(m_request.headers[Http::HEADER_HOST])
@@ -727,29 +1113,17 @@ bool WebApplication::validateHostHeader(const QStringList &domains) const
     }
 
     // try matching host header with local address
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 8, 0))
     const bool sameAddr = m_env.localAddress.isEqual(QHostAddress(requestHost));
-#else
-    const auto equal = [](const Q_IPV6ADDR &l, const Q_IPV6ADDR &r) -> bool
-    {
-        for (int i = 0; i < 16; ++i) {
-            if (l[i] != r[i])
-                return false;
-        }
-        return true;
-    };
-    const bool sameAddr = equal(m_env.localAddress.toIPv6Address(), QHostAddress(requestHost).toIPv6Address());
-#endif
-
     if (sameAddr)
         return true;
 
     // try matching host header with domain list
-    for (const auto &domain : domains) {
-        QRegExp domainRegex(domain, Qt::CaseInsensitive, QRegExp::Wildcard);
-        if (requestHost.contains(domainRegex))
-            return true;
-    }
+    const bool hasMatch = std::ranges::any_of(asConst(m_serverDomains), [&requestHost](const QRegularExpression &expr)
+    {
+        return requestHost.contains(expr);
+    });
+    if (hasMatch)
+        return true;
 
     LogMsg(tr("WebUI: Invalid Host header. Request source IP: '%1'. Received Host header: '%2'")
            .arg(m_env.clientAddress.toString(), m_request.headers[Http::HEADER_HOST])
@@ -757,35 +1131,93 @@ bool WebApplication::validateHostHeader(const QStringList &domains) const
     return false;
 }
 
-// WebSession
-
-WebSession::WebSession(const QString &sid)
-    : m_sid {sid}
+QHostAddress WebApplication::resolveClientAddress() const
 {
-    updateTimestamp();
+    if (!m_isReverseProxySupportEnabled)
+        return m_env.clientAddress;
+
+    const QString forwardedFor = m_request.headers.value(Http::HEADER_X_FORWARDED_FOR);
+    return Utils::Net::resolveForwardedClientAddress(m_env.clientAddress, forwardedFor, m_trustedReverseProxyList);
 }
 
-QString WebSession::id() const
+bool WebApplication::validateCredentials(const QStringView username, const QStringView password) const
 {
-    return m_sid;
+    const QString clientAddr = clientId();
+
+    if (isBanned())
+    {
+        LogMsg(tr("WebAPI login failure. Reason: IP has been banned, IP: %1, username: %2")
+                .arg(clientAddr, username)
+            , Log::WARNING);
+        throw ForbiddenHTTPError(tr("Your IP address has been banned after too many failed authentication attempts."));
+    }
+
+    const bool usernameEqual = Utils::Password::slowEquals(username.toUtf8(), m_username.toUtf8());
+    const bool passwordEqual = Utils::Password::PBKDF2::verify(m_passwordHash, password);
+
+    if (usernameEqual && passwordEqual)
+    {
+        m_clientFailedLogins.remove(clientAddr);
+        LogMsg(tr("WebAPI login success. IP: %1").arg(clientAddr));
+        return true;
+    }
+
+    const auto *pref = Preferences::instance();
+    if (pref->getWebUIMaxAuthFailCount() > 0)
+        increaseFailedAttempts();
+
+    LogMsg(tr("WebAPI login failure. Reason: invalid credentials, attempt count: %1, IP: %2, username: %3")
+            .arg(QString::number(failedAttemptsCount()), clientAddr, username)
+        , Log::WARNING);
+    return false;
 }
 
-qint64 WebSession::timestamp() const
+bool WebApplication::validateBasicAuth(const QStringView credentials) const
 {
-    return m_timestamp;
+    const QString decodedCredentials = QString::fromUtf8(QByteArray::fromBase64(credentials.toLatin1()));
+    const auto usernamePassword = QStringView(decodedCredentials);
+    if (const qsizetype idx = usernamePassword.indexOf(u':'); idx > 0)
+    {
+        const QStringView username = usernamePassword.first(idx);
+        const QStringView password = usernamePassword.sliced(idx + 1);
+        return validateCredentials(username, password);
+    }
+
+    return false;
 }
 
-QVariant WebSession::getData(const QString &id) const
+bool WebApplication::isBanned() const
 {
-    return m_data.value(id);
+    const auto failedLoginIter = m_clientFailedLogins.constFind(clientId());
+    if (failedLoginIter == m_clientFailedLogins.cend())
+        return false;
+
+    bool isBanned = (failedLoginIter->banTimer.remainingTime() >= 0);
+    if (isBanned && failedLoginIter->banTimer.hasExpired())
+    {
+        m_clientFailedLogins.erase(failedLoginIter);
+        isBanned = false;
+    }
+
+    return isBanned;
 }
 
-void WebSession::setData(const QString &id, const QVariant &data)
+int WebApplication::failedAttemptsCount() const
 {
-    m_data[id] = data;
+    return m_clientFailedLogins.value(clientId()).failedAttemptsCount;
 }
 
-void WebSession::updateTimestamp()
+void WebApplication::increaseFailedAttempts() const
 {
-    m_timestamp = QDateTime::currentMSecsSinceEpoch() / 1000;
+    Q_ASSERT(Preferences::instance()->getWebUIMaxAuthFailCount() > 0);
+
+    FailedLogin &failedLogin = m_clientFailedLogins[clientId()];
+    ++failedLogin.failedAttemptsCount;
+
+    if (failedLogin.failedAttemptsCount >= Preferences::instance()->getWebUIMaxAuthFailCount())
+    {
+        // Max number of failed attempts reached
+        // Start ban period
+        failedLogin.banTimer.setRemainingTime(Preferences::instance()->getWebUIBanDuration());
+    }
 }

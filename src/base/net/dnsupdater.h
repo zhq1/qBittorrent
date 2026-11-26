@@ -26,8 +26,7 @@
  * exception statement from your version.
  */
 
-#ifndef DNSUPDATER_H
-#define DNSUPDATER_H
+#pragma once
 
 #include <QDateTime>
 #include <QHostAddress>
@@ -38,27 +37,28 @@
 
 namespace Net
 {
+    struct DownloadResult;
+
     // Based on http://www.dyndns.com/developers/specs/
     class DNSUpdater : public QObject
     {
         Q_OBJECT
+        Q_DISABLE_COPY_MOVE(DNSUpdater)
 
     public:
         explicit DNSUpdater(QObject *parent = nullptr);
         ~DNSUpdater();
 
-        static QUrl getRegistrationUrl(int service);
+        static QUrl getRegistrationUrl(DNS::Service service);
 
     public slots:
         void updateCredentials();
 
     private slots:
         void checkPublicIP();
-        void ipRequestFinished(const QString &url, const QByteArray &data);
-        void ipRequestFailed(const QString &url, const QString &error);
+        void ipRequestFinished(const DownloadResult &result);
         void updateDNSService();
-        void ipUpdateFinished(const QString &url, const QByteArray &data);
-        void ipUpdateFailed(const QString &url, const QString &error);
+        void ipUpdateFinished(const DownloadResult &result);
 
     private:
         enum State
@@ -68,21 +68,17 @@ namespace Net
             FATAL
         };
 
-        static const int IP_CHECK_INTERVAL_MS = 1800000; // 30 min
-
         QString getUpdateUrl() const;
         void processIPUpdateReply(const QString &reply);
 
         QHostAddress m_lastIP;
         QDateTime m_lastIPCheckTime;
         QTimer m_ipCheckTimer;
-        int m_state;
+        int m_state = OK;
         // Service creds
-        DNS::Service m_service;
+        DNS::Service m_service = DNS::Service::None;
         QString m_domain;
         QString m_username;
         QString m_password;
     };
 }
-
-#endif // DNSUPDATER_H

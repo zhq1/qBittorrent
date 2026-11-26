@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,19 +27,22 @@
  * exception statement from your version.
  */
 
-#ifndef TORRENTCONTENTMODELFILE_H
-#define TORRENTCONTENTMODELFILE_H
+#pragma once
 
 #include "torrentcontentmodelitem.h"
 
-class TorrentContentModelFile : public TorrentContentModelItem
+namespace BitTorrent
+{
+    enum class DownloadPriority;
+}
+
+class TorrentContentModelFile final : public TorrentContentModelItem
 {
 public:
-    TorrentContentModelFile(const QString &fileName, qulonglong fileSize,
-                            TorrentContentModelFolder *parent, int fileIndex);
+    TorrentContentModelFile(const QString &fileName, qulonglong fileSize, int fileIndex);
 
     int fileIndex() const;
-    void setPriority(int newPriority, bool updateParent = true) override;
+    void setPriority(BitTorrent::DownloadPriority newPriority, bool updateParent = true) override;
     void setProgress(qreal progress);
     void setAvailability(qreal availability);
     ItemType itemType() const override;
@@ -46,5 +50,3 @@ public:
 private:
     int m_fileIndex;
 };
-
-#endif // TORRENTCONTENTMODELFILE_H

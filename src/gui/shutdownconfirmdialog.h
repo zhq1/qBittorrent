@@ -26,8 +26,7 @@
  * exception statement from your version.
  */
 
-#ifndef SHUTDOWNCONFIRMDIALOG_H
-#define SHUTDOWNCONFIRMDIALOG_H
+#pragma once
 
 #include <QDialog>
 #include <QTimer>
@@ -39,9 +38,10 @@ namespace Ui
     class ShutdownConfirmDialog;
 }
 
-class ShutdownConfirmDialog : public QDialog
+class ShutdownConfirmDialog final : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(ShutdownConfirmDialog)
 
 public:
     ShutdownConfirmDialog(QWidget *parent, const ShutdownDialogAction &action);
@@ -62,11 +62,9 @@ private:
     void updateText();
 
     // Vars
-    Ui::ShutdownConfirmDialog *m_ui;
+    Ui::ShutdownConfirmDialog *m_ui = nullptr;
     QTimer m_timer;
-    int m_timeout;
+    int m_timeout = 15;
     ShutdownDialogAction m_action;
     QString m_msg;
 };
-
-#endif // SHUTDOWNCONFIRMDIALOG_H

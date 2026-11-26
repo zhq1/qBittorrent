@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2023-2024  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,41 +27,41 @@
  * exception statement from your version.
  */
 
-#ifndef OPTIONSDIALOG_H
-#define OPTIONSDIALOG_H
+#pragma once
 
-#include <QButtonGroup>
 #include <QDialog>
 
-class QAbstractButton;
-class QCloseEvent;
+#include "base/net/proxytype.h"
+#include "base/pathfwd.h"
+#include "base/settingvalue.h"
+#include "guiapplicationcomponent.h"
+
 class QListWidgetItem;
+
 class AdvancedSettings;
 
 // actions on double-click on torrents
 enum DoubleClickAction
 {
-    TOGGLE_PAUSE,
-    OPEN_DEST,
-    NO_ACTION
+    TOGGLE_STOP = 0,
+    OPEN_DEST = 1,
+    PREVIEW_FILE = 2,
+    NO_ACTION = 3,
+    SHOW_OPTIONS = 4
 };
-
-namespace Net
-{
-    enum class ProxyType;
-}
 
 namespace Ui
 {
     class OptionsDialog;
 }
 
-class OptionsDialog : public QDialog
+class OptionsDialog final : public GUIApplicationComponent<QDialog>
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(OptionsDialog)
+
     using ThisType = OptionsDialog;
 
-private:
     enum Tabs
     {
         TAB_UI,
@@ -68,81 +69,104 @@ private:
         TAB_CONNECTION,
         TAB_SPEED,
         TAB_BITTORRENT,
+        TAB_SEARCH,
         TAB_RSS,
         TAB_WEBUI,
         TAB_ADVANCED
     };
 
 public:
-    // Constructor / Destructor
-    OptionsDialog(QWidget *parent = nullptr);
-    ~OptionsDialog();
+    explicit OptionsDialog(IGUIApplication *app, QWidget *parent = nullptr);
+    ~OptionsDialog() override;
 
 public slots:
     void showConnectionTab();
+    void showSpeedWidgetSetting();
+    void showRSSTab();
 
 private slots:
-    void enableForceProxy(bool enable);
-    void enableProxy(int index);
+    void adjustProxyOptions();
+    void changeSMTPEncryptionPortInfoLabel();
     void on_buttonBox_accepted();
-    void closeEvent(QCloseEvent *e) override;
     void on_buttonBox_rejected();
-    void applySettings(QAbstractButton *button);
     void enableApplyButton();
     void toggleComboRatioLimitAct();
     void changePage(QListWidgetItem *, QListWidgetItem *);
-    void loadWindowState();
     void loadSplitterState();
-    void saveWindowState() const;
-    void handleScanFolderViewSelectionChanged();
+    void handleWatchedFolderViewSelectionChanged();
+    void editWatchedFolderOptions(const QModelIndex &index);
     void on_IpFilterRefreshBtn_clicked();
     void handleIPFilterParsed(bool error, int ruleCount);
     void on_banListButton_clicked();
     void on_IPSubnetWhitelistButton_clicked();
     void on_randomButton_clicked();
-    void on_addScanFolderButton_clicked();
-    void on_removeScanFolderButton_clicked();
-    void on_btnWebUiCrt_clicked();
-    void on_btnWebUiKey_clicked();
-    void on_registerDNSBtn_clicked();
+    void on_addWatchedFolderButton_clicked();
+    void on_editWatchedFolderButton_clicked();
+    void on_removeWatchedFolderButton_clicked();
     void setLocale(const QString &localeStr);
 
-private:
-    // Methods
-    void saveOptions();
-    void loadOptions();
-    void initializeLanguageCombo();
-    static QString languageToLocalizedString(const QLocale &locale);
-    // General options
-    QString getLocale() const;
-#ifndef Q_OS_MAC
-    bool systrayIntegration() const;
-    bool minimizeToTray() const;
-    bool closeToTray() const;
+#ifndef DISABLE_WEBUI
+    void webUIHttpsCertChanged(const Path &path);
+    void webUIHttpsKeyChanged(const Path &path);
+    void on_registerDNSBtn_clicked();
+    void onBtnWebUIAPIKeyCopyClicked();
+    void onBtnWebUIAPIKeyRotateClicked();
+    void onBtnWebUIAPIKeyDeleteClicked();
+    void setupWebUIAPIKey();
 #endif
-    bool startMinimized() const;
+
+private:
+    void showEvent(QShowEvent *e) override;
+
+    // Methods
+    bool applySettings();
+    void saveOptions() const;
+
+    void loadBehaviorTabOptions();
+    void saveBehaviorTabOptions() const;
+
+    void loadDownloadsTabOptions();
+    void saveDownloadsTabOptions() const;
+
+    void loadConnectionTabOptions();
+    void saveConnectionTabOptions() const;
+
+    void loadSpeedTabOptions();
+    void saveSpeedTabOptions() const;
+
+    void loadBittorrentTabOptions();
+    void saveBittorrentTabOptions() const;
+
+    void loadRSSTabOptions();
+    void saveRSSTabOptions() const;
+
+    void loadSearchTabOptions();
+    void saveSearchTabOptions() const;
+
+#ifndef DISABLE_WEBUI
+    void loadWebUITabOptions();
+    void saveWebUITabOptions() const;
+#endif // DISABLE_WEBUI
+
+    // General options
+    void initializeLanguageCombo();
+    void initializeStyleCombo();
+    void initializeColorSchemeOptions();
+    QString getLocale() const;
     bool isSplashScreenDisabled() const;
-    bool preventFromSuspend() const;
 #ifdef Q_OS_WIN
     bool WinStartup() const;
 #endif
     // Downloads
     bool preAllocateAllFiles() const;
     bool useAdditionDialog() const;
-    bool addTorrentsInPause() const;
-    QString getTorrentExportDir() const;
-    QString getFinishedTorrentExportDir() const;
-    QString askForExportDir(const QString &currentExportPath);
-    int getActionOnDblClOnTorrentDl() const;
-    int getActionOnDblClOnTorrentFn() const;
+    bool addTorrentsStopped() const;
     // Connection options
     int getPort() const;
     bool isUPnPEnabled() const;
-    QPair<int, int> getGlobalBandwidthLimits() const;
-    QPair<int, int> getAltGlobalBandwidthLimits() const;
     // Bittorrent options
-    int getMaxConnecs() const;
-    int getMaxConnecsPerTorrent() const;
+    int getMaxConnections() const;
+    int getMaxConnectionsPerTorrent() const;
     int getMaxUploads() const;
     int getMaxUploadsPerTorrent() const;
     bool isDHTEnabled() const;
@@ -150,9 +174,9 @@ private:
     int getEncryptionSetting() const;
     qreal getMaxRatio() const;
     int getMaxSeedingMinutes() const;
+    int getMaxInactiveSeedingMinutes() const;
     // Proxy options
     bool isProxyEnabled() const;
-    bool isProxyAuthEnabled() const;
     QString getProxyIp() const;
     unsigned short getProxyPort() const;
     QString getProxyUsername() const;
@@ -160,30 +184,35 @@ private:
     Net::ProxyType getProxyType() const;
     // IP Filter
     bool isIPFilteringEnabled() const;
-    QString getFilter() const;
-    bool m_refreshingIpFilter;
+    Path getFilter() const;
     // Queueing system
     bool isQueueingSystemEnabled() const;
     int getMaxActiveDownloads() const;
     int getMaxActiveUploads() const;
     int getMaxActiveTorrents() const;
-    bool isWebUiEnabled() const;
-    QString webUiUsername() const;
-    QString webUiPassword() const;
-    // WebUI SSL Cert / key
-    bool setSslKey(const QByteArray &key);
-    bool setSslCertificate(const QByteArray &cert);
-    bool schedTimesOk();
+    // WebUI
+#ifndef DISABLE_WEBUI
+    bool isWebUIEnabled() const;
+    QString webUIUsername() const;
+    QString webUIPassword() const;
     bool webUIAuthenticationOk();
+    bool isAlternativeWebUIPathValid();
+#endif
 
-    QByteArray m_sslCert, m_sslKey;
+    bool schedTimesOk();
 
-    Ui::OptionsDialog *m_ui;
-    QButtonGroup choiceLanguage;
-    QAbstractButton *applyButton;
-    AdvancedSettings *advancedSettings;
-    QList<QString> addedScanDirs;
-    QList<QString> removedScanDirs;
+    Ui::OptionsDialog *m_ui = nullptr;
+    SettingValue<QSize> m_storeDialogSize;
+    SettingValue<QStringList> m_storeHSplitterSize;
+    SettingValue<int> m_storeLastViewedPage;
+
+    QPushButton *m_applyButton = nullptr;
+
+    AdvancedSettings *m_advancedSettings = nullptr;
+
+    bool m_refreshingIpFilter = false;
+
+#ifndef DISABLE_WEBUI
+    QString m_currentAPIKey;
+#endif
 };
-
-#endif // OPTIONSDIALOG_H

@@ -28,49 +28,52 @@
  * exception statement from your version.
  */
 
-#ifndef APP_OPTIONS_H
-#define APP_OPTIONS_H
+#pragma once
 
-#include <stdexcept>
+#include <optional>
 
 #include <QString>
 #include <QStringList>
 
-#include "base/tristatebool.h"
+#include "base/bittorrent/addtorrentparams.h"
+#include "base/exceptions.h"
+#include "base/path.h"
 
 class QProcessEnvironment;
 
 struct QBtCommandLineParameters
 {
-    bool showHelp, relativeFastresumePaths, portableMode, skipChecking, sequential, firstLastPiecePriority;
-#ifndef Q_OS_WIN
-    bool showVersion;
+    bool showHelp = false;
+#if !defined(Q_OS_WIN) || defined(DISABLE_GUI)
+    bool showVersion = false;
 #endif
+    bool confirmLegalNotice = false;
+    bool relativeFastresumePaths = false;
 #ifndef DISABLE_GUI
-    bool noSplash;
-#else
-    bool shouldDaemonize;
+    bool noSplash = false;
+#elif !defined(Q_OS_WIN)
+    bool shouldDaemonize = false;
 #endif
-    int webUiPort;
-    TriStateBool addPaused, skipDialog;
-    QStringList torrents;
-    QString profileDir, configurationName, savePath, category, unknownParameter;
+    int webUIPort = -1;
+    int torrentingPort = -1;
+    std::optional<bool> skipDialog;
+    Path profileDir;
+    QString configurationName;
 
-    QBtCommandLineParameters(const QProcessEnvironment&);
-    QStringList paramList() const;
+    QStringList torrentSources;
+    BitTorrent::AddTorrentParams addTorrentParams;
+
+    QString unknownParameter;
+
+    QBtCommandLineParameters() = default;
+    explicit QBtCommandLineParameters(const QProcessEnvironment &);
 };
 
-class CommandLineParameterError : public std::runtime_error
+class CommandLineParameterError : public RuntimeError
 {
 public:
-    CommandLineParameterError(const QString &messageForUser);
-    const QString &messageForUser() const;
-
-private:
-    const QString m_messageForUser;
+    using RuntimeError::RuntimeError;
 };
 
 QBtCommandLineParameters parseCommandLine(const QStringList &args);
 void displayUsage(const QString &prgName);
-
-#endif // APP_OPTIONS_H

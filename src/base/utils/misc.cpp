@@ -28,54 +28,35 @@
 
 #include "misc.h"
 
+#include <optional>
+
 #include <boost/version.hpp>
 #include <libtorrent/version.hpp>
+#include <openssl/crypto.h>
+#include <openssl/opensslv.h>
+#include <zlib.h>
 
-#ifdef Q_OS_WIN
-#include <windows.h>
-#include <Shlobj.h>
-#else
-#include <sys/types.h>
-#include <unistd.h>
-#endif
-
-#ifdef Q_OS_MAC
-#include <CoreServices/CoreServices.h>
-#include <Carbon/Carbon.h>
-#endif
-
-#include <QByteArray>
-#include <QDebug>
-#include <QFileInfo>
-#include <QProcess>
-#include <QRegularExpression>
-#include <QSysInfo>
-#include <QUrl>
-
-#ifdef DISABLE_GUI
+#include <QtAssert>
+#include <QtVersion>
 #include <QCoreApplication>
-#else
-#include <QApplication>
-#include <QDesktopServices>
-#include <QDesktopWidget>
-#include <QStyle>
-#if (defined(Q_OS_UNIX) && !defined(Q_OS_MAC)) && defined(QT_DBUS_LIB)
-#include <QDBusInterface>
-#include <QDBusMessage>
-#endif
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
-#include "base/utils/version.h"
-#endif
-#endif
+#include <QDebug>
+#include <QLocale>
+#include <QMimeDatabase>
+#include <QRegularExpression>
+#include <QSet>
+#include <QString>
+#include <QStringView>
+#include <QSysInfo>
 
-#include "base/logger.h"
+#include "base/net/downloadmanager.h"
+#include "base/path.h"
 #include "base/unicodestrings.h"
 #include "base/utils/string.h"
-#include "fs.h"
 
 namespace
 {
-    const struct { const char *source; const char *comment; } units[] = {
+    const struct { const char *source; const char *comment; } units[] =
+    {
         QT_TRANSLATE_NOOP3("misc", "B", "bytes"),
         QT_TRANSLATE_NOOP3("misc", "KiB", "kibibytes (1024 bytes)"),
         QT_TRANSLATE_NOOP3("misc", "MiB", "mebibytes (1024 kibibytes)"),
@@ -84,476 +65,366 @@ namespace
         QT_TRANSLATE_NOOP3("misc", "PiB", "pebibytes (1024 tebibytes)"),
         QT_TRANSLATE_NOOP3("misc", "EiB", "exbibytes (1024 pebibytes)")
     };
-}
 
-void Utils::Misc::shutdownComputer(const ShutdownDialogAction &action)
-{
-#if defined(Q_OS_WIN)
-    HANDLE hToken;            // handle to process token
-    TOKEN_PRIVILEGES tkp;     // pointer to token structure
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken))
-        return;
-    // Get the LUID for shutdown privilege.
-    LookupPrivilegeValue(NULL, SE_SHUTDOWN_NAME,
-                         &tkp.Privileges[0].Luid);
+    // return best user-friendly storage unit (B, KiB, MiB, GiB, TiB, ...)
+    // use Binary prefix standards from IEC 60027-2
+    // see http://en.wikipedia.org/wiki/Kilobyte
+    // value must be given in bytes
+    // to send numbers instead of strings with suffixes
+    struct SplitToFriendlyUnitResult
+    {
+        qreal value;
+        Utils::Misc::SizeUnit unit;
+    };
 
-    tkp.PrivilegeCount = 1; // one privilege to set
-    tkp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    std::optional<SplitToFriendlyUnitResult> splitToFriendlyUnit(const qint64 bytes, const int unitThreshold = 1024)
+    {
+        if (bytes < 0)
+            return std::nullopt;
 
-    // Get shutdown privilege for this process.
+        int i = 0;
+        auto value = static_cast<qreal>(bytes);
 
-    AdjustTokenPrivileges(hToken, FALSE, &tkp, 0,
-                          (PTOKEN_PRIVILEGES) NULL, 0);
-
-    // Cannot test the return value of AdjustTokenPrivileges.
-
-    if (GetLastError() != ERROR_SUCCESS)
-        return;
-
-    using PSETSUSPENDSTATE = BOOLEAN (WINAPI *)(BOOLEAN, BOOLEAN, BOOLEAN);
-    const auto setSuspendState = Utils::Misc::loadWinAPI<PSETSUSPENDSTATE>("PowrProf.dll", "SetSuspendState");
-
-    if (action == ShutdownDialogAction::Suspend) {
-        if (setSuspendState)
-            setSuspendState(false, false, false);
-    }
-    else if (action == ShutdownDialogAction::Hibernate) {
-        if (setSuspendState)
-            setSuspendState(true, false, false);
-    }
-    else {
-        const QString msg = QCoreApplication::translate("misc", "qBittorrent will shutdown the computer now because all downloads are complete.");
-        std::unique_ptr<wchar_t[]> msgWchar(new wchar_t[msg.length() + 1] {});
-        msg.toWCharArray(msgWchar.get());
-        ::InitiateSystemShutdownW(nullptr, msgWchar.get(), 10, true, false);
-    }
-
-    // Disable shutdown privilege.
-    tkp.Privileges[0].Attributes = 0;
-    AdjustTokenPrivileges(hToken, FALSE, &tkp, 0, (PTOKEN_PRIVILEGES) NULL, 0);
-
-#elif defined(Q_OS_MAC)
-    AEEventID EventToSend;
-    if (action != ShutdownDialogAction::Shutdown)
-        EventToSend = kAESleep;
-    else
-        EventToSend = kAEShutDown;
-    AEAddressDesc targetDesc;
-    static const ProcessSerialNumber kPSNOfSystemProcess = {0, kSystemProcess};
-    AppleEvent eventReply = {typeNull, NULL};
-    AppleEvent appleEventToSend = {typeNull, NULL};
-
-    OSStatus error = AECreateDesc(typeProcessSerialNumber, &kPSNOfSystemProcess,
-                                  sizeof(kPSNOfSystemProcess), &targetDesc);
-
-    if (error != noErr)
-        return;
-
-    error = AECreateAppleEvent(kCoreEventClass, EventToSend, &targetDesc,
-                               kAutoGenerateReturnID, kAnyTransactionID, &appleEventToSend);
-
-    AEDisposeDesc(&targetDesc);
-    if (error != noErr)
-        return;
-
-    error = AESend(&appleEventToSend, &eventReply, kAENoReply,
-                   kAENormalPriority, kAEDefaultTimeout, NULL, NULL);
-
-    AEDisposeDesc(&appleEventToSend);
-    if (error != noErr)
-        return;
-
-    AEDisposeDesc(&eventReply);
-
-#elif (defined(Q_OS_UNIX) && defined(QT_DBUS_LIB))
-    // Use dbus to power off / suspend the system
-    if (action != ShutdownDialogAction::Shutdown) {
-        // Some recent systems use systemd's logind
-        QDBusInterface login1Iface("org.freedesktop.login1", "/org/freedesktop/login1",
-                                   "org.freedesktop.login1.Manager", QDBusConnection::systemBus());
-        if (login1Iface.isValid()) {
-            if (action == ShutdownDialogAction::Suspend)
-                login1Iface.call("Suspend", false);
-            else
-                login1Iface.call("Hibernate", false);
-            return;
+        while ((value >= unitThreshold) && (i < static_cast<int>(Utils::Misc::SizeUnit::ExbiByte)))
+        {
+            value /= 1024;
+            ++i;
         }
-        // Else, other recent systems use UPower
-        QDBusInterface upowerIface("org.freedesktop.UPower", "/org/freedesktop/UPower",
-                                   "org.freedesktop.UPower", QDBusConnection::systemBus());
-        if (upowerIface.isValid()) {
-            if (action == ShutdownDialogAction::Suspend)
-                upowerIface.call("Suspend");
-            else
-                upowerIface.call("Hibernate");
-            return;
-        }
-        // HAL (older systems)
-        QDBusInterface halIface("org.freedesktop.Hal", "/org/freedesktop/Hal/devices/computer",
-                                "org.freedesktop.Hal.Device.SystemPowerManagement",
-                                QDBusConnection::systemBus());
-        if (action == ShutdownDialogAction::Suspend)
-            halIface.call("Suspend", 5);
-        else
-            halIface.call("Hibernate");
+        return {{value, static_cast<Utils::Misc::SizeUnit>(i)}};
     }
-    else {
-        // Some recent systems use systemd's logind
-        QDBusInterface login1Iface("org.freedesktop.login1", "/org/freedesktop/login1",
-                                   "org.freedesktop.login1.Manager", QDBusConnection::systemBus());
-        if (login1Iface.isValid()) {
-            login1Iface.call("PowerOff", false);
-            return;
-        }
-        // Else, other recent systems use ConsoleKit
-        QDBusInterface consolekitIface("org.freedesktop.ConsoleKit", "/org/freedesktop/ConsoleKit/Manager",
-                                       "org.freedesktop.ConsoleKit.Manager", QDBusConnection::systemBus());
-        if (consolekitIface.isValid()) {
-            consolekitIface.call("Stop");
-            return;
-        }
-        // HAL (older systems)
-        QDBusInterface halIface("org.freedesktop.Hal", "/org/freedesktop/Hal/devices/computer",
-                                "org.freedesktop.Hal.Device.SystemPowerManagement",
-                                QDBusConnection::systemBus());
-        halIface.call("Shutdown");
-    }
-
-#else
-    Q_UNUSED(action);
-#endif
 }
 
-#ifndef DISABLE_GUI
-QPoint Utils::Misc::screenCenter(const QWidget *w)
+QString Utils::Misc::unitString(const SizeUnit unit, const bool isSpeed)
 {
-    // Returns the QPoint which the widget will be placed center on screen (where parent resides)
-
-    QWidget *parent = w->parentWidget();
-    QDesktopWidget *desktop = QApplication::desktop();
-    int scrn = desktop->screenNumber(parent);  // fallback to `primaryScreen` when parent is invalid
-    QRect r = desktop->availableGeometry(scrn);
-    return QPoint(r.x() + (r.width() - w->frameSize().width()) / 2, r.y() + (r.height() - w->frameSize().height()) / 2);
-}
-#endif
-
-QString Utils::Misc::unitString(Utils::Misc::SizeUnit unit)
-{
-    return QCoreApplication::translate("misc",
-                                       units[static_cast<int>(unit)].source, units[static_cast<int>(unit)].comment);
-}
-
-// return best userfriendly storage unit (B, KiB, MiB, GiB, TiB, ...)
-// use Binary prefix standards from IEC 60027-2
-// see http://en.wikipedia.org/wiki/Kilobyte
-// value must be given in bytes
-// to send numbers instead of strings with suffixes
-bool Utils::Misc::friendlyUnit(qint64 sizeInBytes, qreal &val, Utils::Misc::SizeUnit &unit)
-{
-    if (sizeInBytes < 0) return false;
-
-    int i = 0;
-    qreal rawVal = static_cast<qreal>(sizeInBytes);
-
-    while ((rawVal >= 1024.) && (i <= static_cast<int>(SizeUnit::ExbiByte))) {
-        rawVal /= 1024.;
-        ++i;
-    }
-    val = rawVal;
-    unit = static_cast<SizeUnit>(i);
-    return true;
-}
-
-QString Utils::Misc::friendlyUnit(qint64 bytesValue, bool isSpeed)
-{
-    SizeUnit unit;
-    qreal friendlyVal;
-    if (!friendlyUnit(bytesValue, friendlyVal, unit))
-        return QCoreApplication::translate("misc", "Unknown", "Unknown (size)");
-    QString ret;
-    if (unit == SizeUnit::Byte)
-        ret = QString::number(bytesValue) + QString::fromUtf8(C_NON_BREAKING_SPACE) + unitString(unit);
-    else
-        ret = Utils::String::fromDouble(friendlyVal, friendlyUnitPrecision(unit)) + QString::fromUtf8(C_NON_BREAKING_SPACE) + unitString(unit);
+    const auto &unitString = units[static_cast<int>(unit)];
+    QString ret = QCoreApplication::translate("misc", unitString.source, unitString.comment);
     if (isSpeed)
         ret += QCoreApplication::translate("misc", "/s", "per second");
     return ret;
 }
 
-int Utils::Misc::friendlyUnitPrecision(SizeUnit unit)
+QString Utils::Misc::friendlyUnit(const qint64 bytes, const bool isSpeed, const int precision)
 {
-    // friendlyUnit's number of digits after the decimal point
-    if (unit <= SizeUnit::MebiByte) return 1;
-    else if (unit == SizeUnit::GibiByte) return 2;
-    else return 3;
+    const std::optional<SplitToFriendlyUnitResult> result = splitToFriendlyUnit(bytes);
+    if (!result)
+        return QCoreApplication::translate("misc", "Unknown", "Unknown (size)");
+
+    const int digitPrecision = (precision >= 0) ? precision : friendlyUnitPrecision(result->unit);
+    return Utils::String::fromDouble(result->value, digitPrecision)
+           + QChar::Nbsp + unitString(result->unit, isSpeed);
 }
 
-qlonglong Utils::Misc::sizeInBytes(qreal size, Utils::Misc::SizeUnit unit)
+QString Utils::Misc::friendlyUnitCompact(const qint64 bytes)
+{
+    // avoid 1000-1023 values, use next larger unit instead
+    const std::optional<SplitToFriendlyUnitResult> result = splitToFriendlyUnit(bytes, 1000);
+    if (!result)
+        return QCoreApplication::translate("misc", "Unknown", "Unknown (size)");
+
+    int precision = 0;          // >= 100
+    if (result->value < 10)
+        precision = 2;          // 0 - 9.99
+    else if (result->value < 100)
+        precision = 1;          // 10 - 99.9
+
+    return Utils::String::fromDouble(result->value, precision)
+           // use only one character for unit representation
+           + QChar::Nbsp + unitString(result->unit, false)[0];
+}
+
+int Utils::Misc::friendlyUnitPrecision(const SizeUnit unit)
+{
+    // friendlyUnit's number of digits after the decimal point
+    switch (unit)
+    {
+    case SizeUnit::Byte:
+        return 0;
+    case SizeUnit::KibiByte:
+    case SizeUnit::MebiByte:
+        return 1;
+    case SizeUnit::GibiByte:
+        return 2;
+    default:
+        return 3;
+    }
+}
+
+qlonglong Utils::Misc::sizeInBytes(qreal size, const Utils::Misc::SizeUnit unit)
 {
     for (int i = 0; i < static_cast<int>(unit); ++i)
         size *= 1024;
     return size;
 }
 
-bool Utils::Misc::isPreviewable(const QString &extension)
+bool Utils::Misc::isPreviewable(const Path &filePath)
 {
-    static const QSet<QString> multimediaExtensions = {
-        "3GP",
-        "AAC",
-        "AC3",
-        "AIF",
-        "AIFC",
-        "AIFF",
-        "ASF",
-        "AU",
-        "AVI",
-        "FLAC",
-        "FLV",
-        "M3U",
-        "M4A",
-        "M4P",
-        "M4V",
-        "MID",
-        "MKV",
-        "MOV",
-        "MP2",
-        "MP3",
-        "MP4",
-        "MPC",
-        "MPE",
-        "MPEG",
-        "MPG",
-        "MPP",
-        "OGG",
-        "OGM",
-        "OGV",
-        "QT",
-        "RA",
-        "RAM",
-        "RM",
-        "RMV",
-        "RMVB",
-        "SWA",
-        "SWF",
-        "VOB",
-        "WAV",
-        "WMA",
-        "WMV"
+    const QString mime = QMimeDatabase().mimeTypeForFile(filePath.data(), QMimeDatabase::MatchExtension).name();
+
+    if (mime.startsWith(u"audio", Qt::CaseInsensitive)
+        || mime.startsWith(u"video", Qt::CaseInsensitive))
+    {
+        return true;
+    }
+
+    const QSet<QString> multimediaExtensions =
+    {
+        u".3GP"_s,
+        u".AAC"_s,
+        u".AC3"_s,
+        u".AIF"_s,
+        u".AIFC"_s,
+        u".AIFF"_s,
+        u".ASF"_s,
+        u".AU"_s,
+        u".AVI"_s,
+        u".FLAC"_s,
+        u".FLV"_s,
+        u".M3U"_s,
+        u".M4A"_s,
+        u".M4P"_s,
+        u".M4V"_s,
+        u".MID"_s,
+        u".MKV"_s,
+        u".MOV"_s,
+        u".MP2"_s,
+        u".MP3"_s,
+        u".MP4"_s,
+        u".MPC"_s,
+        u".MPE"_s,
+        u".MPEG"_s,
+        u".MPG"_s,
+        u".MPP"_s,
+        u".OGG"_s,
+        u".OGM"_s,
+        u".OGV"_s,
+        u".QT"_s,
+        u".RA"_s,
+        u".RAM"_s,
+        u".RM"_s,
+        u".RMV"_s,
+        u".RMVB"_s,
+        u".SWA"_s,
+        u".SWF"_s,
+        u".TS"_s,
+        u".VOB"_s,
+        u".WAV"_s,
+        u".WMA"_s,
+        u".WMV"_s
     };
-    return multimediaExtensions.contains(extension.toUpper());
+    return multimediaExtensions.contains(filePath.extension().toUpper());
 }
 
-// Take a number of seconds and return an user-friendly
-// time duration like "1d 2h 10m".
-QString Utils::Misc::userFriendlyDuration(qlonglong seconds)
+bool Utils::Misc::isTorrentLink(const QStringView str)
 {
-    if ((seconds < 0) || (seconds >= MAX_ETA))
-        return QString::fromUtf8(C_INFINITY);
+    return str.startsWith(u"magnet:", Qt::CaseInsensitive)
+        || str.endsWith(TORRENT_FILE_EXTENSION, Qt::CaseInsensitive)
+        || (!str.startsWith(u"file:", Qt::CaseInsensitive)
+            && Net::DownloadManager::hasSupportedScheme(str));
+}
+
+QString Utils::Misc::userFriendlyDuration(const qlonglong seconds, const qlonglong maxCap, const TimeResolution resolution)
+{
+    if (seconds < 0)
+        return C_INFINITY;
+    if ((maxCap >= 0) && (seconds >= maxCap))
+        return C_INFINITY;
 
     if (seconds == 0)
-        return "0";
+        return u"0"_s;
 
     if (seconds < 60)
-        return QCoreApplication::translate("misc", "< 1m", "< 1 minute");
+    {
+        if (resolution == TimeResolution::Minutes)
+            return QCoreApplication::translate("misc", "< 1m", "< 1 minute");
 
-    qlonglong minutes = seconds / 60;
+        return QCoreApplication::translate("misc", "%1s", "e.g: 10 seconds").arg(QString::number(seconds));
+    }
+
+    qlonglong minutes = (seconds / 60);
     if (minutes < 60)
-        return QCoreApplication::translate("misc", "%1m", "e.g: 10minutes").arg(QString::number(minutes));
+        return QCoreApplication::translate("misc", "%1m", "e.g: 10 minutes").arg(QString::number(minutes));
 
-    qlonglong hours = minutes / 60;
-    minutes -= hours * 60;
+    qlonglong hours = (minutes / 60);
     if (hours < 24)
-        return QCoreApplication::translate("misc", "%1h %2m", "e.g: 3hours 5minutes").arg(QString::number(hours), QString::number(minutes));
+    {
+        minutes -= (hours * 60);
+        return QCoreApplication::translate("misc", "%1h %2m", "e.g: 3 hours 5 minutes").arg(QString::number(hours), QString::number(minutes));
+    }
 
-    qlonglong days = hours / 24;
-    hours -= days * 24;
-    if (days < 100)
-        return QCoreApplication::translate("misc", "%1d %2h", "e.g: 2days 10hours").arg(QString::number(days), QString::number(hours));
+    qlonglong days = (hours / 24);
+    if (days < 365)
+    {
+        hours -= (days * 24);
+        return QCoreApplication::translate("misc", "%1d %2h", "e.g: 2 days 10 hours").arg(QString::number(days), QString::number(hours));
+    }
 
-    return QString::fromUtf8(C_INFINITY);
+    qlonglong years = (days / 365);
+    days -= (years * 365);
+    return QCoreApplication::translate("misc", "%1y %2d", "e.g: 2 years 10 days").arg(QString::number(years), QString::number(days));
 }
 
-QString Utils::Misc::getUserIDString()
+QString Utils::Misc::languageToLocalizedString(const QStringView localeStr)
 {
-    QString uid = "0";
-#ifdef Q_OS_WIN
-    const int UNLEN = 256;
-    WCHAR buffer[UNLEN + 1] = {0};
-    DWORD buffer_len = sizeof(buffer) / sizeof(*buffer);
-    if (GetUserNameW(buffer, &buffer_len))
-        uid = QString::fromWCharArray(buffer);
-#else
-    uid = QString::number(getuid());
-#endif
-    return uid;
-}
+    if (localeStr.startsWith(u"eo", Qt::CaseInsensitive))
+    {
+        // QLocale doesn't work with that locale. Esperanto isn't a "real" language.
+        return C_LOCALE_ESPERANTO;
+    }
 
-QStringList Utils::Misc::toStringList(const QList<bool> &l)
-{
-    QStringList ret;
-    foreach (const bool &b, l)
-        ret << (b ? "1" : "0");
-    return ret;
-}
+    if (localeStr.startsWith(u"ltg", Qt::CaseInsensitive))
+    {
+        // QLocale doesn't work with that locale.
+        return C_LOCALE_LATGALIAN;
+    }
 
-QList<int> Utils::Misc::intListfromStringList(const QStringList &l)
-{
-    QList<int> ret;
-    foreach (const QString &s, l)
-        ret << s.toInt();
-    return ret;
-}
-
-QList<bool> Utils::Misc::boolListfromStringList(const QStringList &l)
-{
-    QList<bool> ret;
-    foreach (const QString &s, l)
-        ret << (s == "1");
-    return ret;
-}
-
-bool Utils::Misc::isUrl(const QString &s)
-{
-    static const QRegularExpression reURLScheme(
-                "http[s]?|ftp", QRegularExpression::CaseInsensitiveOption);
-
-    return reURLScheme.match(QUrl(s).scheme()).hasMatch();
+    const QLocale locale {localeStr};
+    switch (locale.language())
+    {
+    case QLocale::Albanian: return C_LOCALE_ALBANIAN;
+    case QLocale::Arabic: return C_LOCALE_ARABIC;
+    case QLocale::Armenian: return C_LOCALE_ARMENIAN;
+    case QLocale::Azerbaijani: return C_LOCALE_AZERBAIJANI;
+    case QLocale::Basque: return C_LOCALE_BASQUE;
+    case QLocale::Bosnian: return C_LOCALE_BOSNIAN;
+    case QLocale::Bulgarian: return C_LOCALE_BULGARIAN;
+    case QLocale::Byelorussian: return C_LOCALE_BYELORUSSIAN;
+    case QLocale::Catalan: return C_LOCALE_CATALAN;
+    case QLocale::Chinese:
+        switch (locale.territory())
+        {
+        case QLocale::China: return C_LOCALE_CHINESE_SIMPLIFIED;
+        case QLocale::HongKong: return C_LOCALE_CHINESE_TRADITIONAL_HK;
+        default: return C_LOCALE_CHINESE_TRADITIONAL_TW;
+        }
+    case QLocale::Croatian: return C_LOCALE_CROATIAN;
+    case QLocale::Czech: return C_LOCALE_CZECH;
+    case QLocale::Danish: return C_LOCALE_DANISH;
+    case QLocale::Dutch: return C_LOCALE_DUTCH;
+    case QLocale::English:
+        switch (locale.territory())
+        {
+        case QLocale::Australia: return C_LOCALE_ENGLISH_AUSTRALIA;
+        case QLocale::UnitedKingdom: return C_LOCALE_ENGLISH_UNITEDKINGDOM;
+        default: return C_LOCALE_ENGLISH;
+        }
+    case QLocale::Estonian: return C_LOCALE_ESTONIAN;
+    case QLocale::Finnish: return C_LOCALE_FINNISH;
+    case QLocale::French: return C_LOCALE_FRENCH;
+    case QLocale::Galician: return C_LOCALE_GALICIAN;
+    case QLocale::Georgian: return C_LOCALE_GEORGIAN;
+    case QLocale::German: return C_LOCALE_GERMAN;
+    case QLocale::Greek: return C_LOCALE_GREEK;
+    case QLocale::Hebrew: return C_LOCALE_HEBREW;
+    case QLocale::Hindi: return C_LOCALE_HINDI;
+    case QLocale::Hungarian: return C_LOCALE_HUNGARIAN;
+    case QLocale::Icelandic: return C_LOCALE_ICELANDIC;
+    case QLocale::Indonesian: return C_LOCALE_INDONESIAN;
+    case QLocale::Italian: return C_LOCALE_ITALIAN;
+    case QLocale::Japanese: return C_LOCALE_JAPANESE;
+    case QLocale::Kazakh: return C_LOCALE_KAZAKH;
+    case QLocale::Korean: return C_LOCALE_KOREAN;
+    case QLocale::Latvian: return C_LOCALE_LATVIAN;
+    case QLocale::Lithuanian: return C_LOCALE_LITHUANIAN;
+    case QLocale::Malay: return C_LOCALE_MALAY;
+    case QLocale::Mongolian: return C_LOCALE_MONGOLIAN;
+    case QLocale::Nepali: return C_LOCALE_NEPALI;
+    case QLocale::NorwegianBokmal: return C_LOCALE_NORWEGIAN;
+    case QLocale::Occitan: return C_LOCALE_OCCITAN;
+    case QLocale::Persian: return C_LOCALE_PERSIAN;
+    case QLocale::Polish: return C_LOCALE_POLISH;
+    case QLocale::Portuguese:
+        if (locale.territory() == QLocale::Brazil)
+            return C_LOCALE_PORTUGUESE_BRAZIL;
+        return C_LOCALE_PORTUGUESE;
+    case QLocale::Romanian: return C_LOCALE_ROMANIAN;
+    case QLocale::Russian: return C_LOCALE_RUSSIAN;
+    case QLocale::Serbian:
+        if (localeStr.contains(u"latin", Qt::CaseInsensitive))
+            return C_LOCALE_SERBIAN_LATIN;
+        return C_LOCALE_SERBIAN;
+    case QLocale::Slovak: return C_LOCALE_SLOVAK;
+    case QLocale::Slovenian: return C_LOCALE_SLOVENIAN;
+    case QLocale::Spanish: return C_LOCALE_SPANISH;
+    case QLocale::Swedish: return C_LOCALE_SWEDISH;
+    case QLocale::Thai: return C_LOCALE_THAI;
+    case QLocale::Turkish: return C_LOCALE_TURKISH;
+    case QLocale::Ukrainian: return C_LOCALE_UKRAINIAN;
+    case QLocale::Uzbek: return C_LOCALE_UZBEK;
+    case QLocale::Vietnamese: return C_LOCALE_VIETNAMESE;
+    default:
+        const QString lang = QLocale::languageToString(locale.language());
+        qWarning() << "Unrecognized language name: " << lang;
+        return lang;
+    }
 }
 
 QString Utils::Misc::parseHtmlLinks(const QString &rawText)
 {
     QString result = rawText;
-    static const QRegularExpression reURL(
-        "(\\s|^)"                                             // start with whitespace or beginning of line
-        "("
-        "("                                              // case 1 -- URL with scheme
-        "(http(s?))\\://"                            // start with scheme
-        "([a-zA-Z0-9_-]+\\.)+"                       //  domainpart.  at least one of these must exist
-        "([a-zA-Z0-9\\?%=&/_\\.:#;-]+)"              //  everything to 1st non-URI char, must be at least one char after the previous dot (cannot use ".*" because it can be too greedy)
-        ")"
-        "|"
-        "("                                             // case 2a -- no scheme, contains common TLD  example.com
-        "([a-zA-Z0-9_-]+\\.)+"                      //  domainpart.  at least one of these must exist
-        "(?="                                       //  must be followed by TLD
-        "AERO|aero|"                          // N.B. assertions are non-capturing
-        "ARPA|arpa|"
-        "ASIA|asia|"
-        "BIZ|biz|"
-        "CAT|cat|"
-        "COM|com|"
-        "COOP|coop|"
-        "EDU|edu|"
-        "GOV|gov|"
-        "INFO|info|"
-        "INT|int|"
-        "JOBS|jobs|"
-        "MIL|mil|"
-        "MOBI|mobi|"
-        "MUSEUM|museum|"
-        "NAME|name|"
-        "NET|net|"
-        "ORG|org|"
-        "PRO|pro|"
-        "RO|ro|"
-        "RU|ru|"
-        "TEL|tel|"
-        "TRAVEL|travel"
-        ")"
-        "([a-zA-Z0-9\\?%=&/_\\.:#;-]+)"             //  everything to 1st non-URI char, must be at least one char after the previous dot (cannot use ".*" because it can be too greedy)
-        ")"
-        "|"
-        "("                                             // case 2b no scheme, no TLD, must have at least 2 alphanum strings plus uncommon TLD string  --> del.icio.us
-        "([a-zA-Z0-9_-]+\\.) {2,}"                   // 2 or more domainpart.   --> del.icio.
-        "[a-zA-Z]{2,}"                              // one ab  (2 char or longer) --> us
-        "([a-zA-Z0-9\\?%=&/_\\.:#;-]*)"             // everything to 1st non-URI char, maybe nothing  in case of del.icio.us/path
-        ")"
-        ")"
-        );
+    static const QRegularExpression reURL {
+        u"(\\s|^)"                                             // start with whitespace or beginning of line
+        u"("
+        u"("                                              // case 1 -- URL with scheme
+        u"(http(s?))\\://"                            // start with scheme
+        u"([a-zA-Z0-9_-]+\\.)+"                       //  domainpart.  at least one of these must exist
+        u"([a-zA-Z0-9\\?%=&/_\\.:#;-]+)"              //  everything to 1st non-URI char, must be at least one char after the previous dot (cannot use ".*" because it can be too greedy)
+        u")"
+        u"|"
+        u"("                                             // case 2a -- no scheme, contains common TLD  example.com
+        u"([a-zA-Z0-9_-]+\\.)+"                      //  domainpart.  at least one of these must exist
+        u"(?="                                       //  must be followed by TLD
+        u"AERO|aero|"                          // N.B. assertions are non-capturing
+        u"ARPA|arpa|"
+        u"ASIA|asia|"
+        u"BIZ|biz|"
+        u"CAT|cat|"
+        u"COM|com|"
+        u"COOP|coop|"
+        u"EDU|edu|"
+        u"GOV|gov|"
+        u"INFO|info|"
+        u"INT|int|"
+        u"JOBS|jobs|"
+        u"MIL|mil|"
+        u"MOBI|mobi|"
+        u"MUSEUM|museum|"
+        u"NAME|name|"
+        u"NET|net|"
+        u"ORG|org|"
+        u"PRO|pro|"
+        u"RO|ro|"
+        u"RU|ru|"
+        u"TEL|tel|"
+        u"TRAVEL|travel"
+        u")"
+        u"([a-zA-Z0-9\\?%=&/_\\.:#;-]+)"             //  everything to 1st non-URI char, must be at least one char after the previous dot (cannot use ".*" because it can be too greedy)
+        u")"
+        u"|"
+        u"("                                             // case 2b no scheme, no TLD, must have at least 2 alphanum strings plus uncommon TLD string  --> del.icio.us
+        u"([a-zA-Z0-9_-]+\\.) {2,}"                   // 2 or more domainpart.   --> del.icio.
+        u"[a-zA-Z]{2,}"                              // one ab  (2 char or longer) --> us
+        u"([a-zA-Z0-9\\?%=&/_\\.:#;-]*)"             // everything to 1st non-URI char, maybe nothing  in case of del.icio.us/path
+        u")"
+        u")"_s
+    };
 
     // Capture links
-    result.replace(reURL, "\\1<a href=\"\\2\">\\2</a>");
+    result.replace(reURL, u"\\1<a href=\"\\2\">\\2</a>"_s);
 
     // Capture links without scheme
-    static const QRegularExpression reNoScheme("<a\\s+href=\"(?!https?)([a-zA-Z0-9\\?%=&/_\\.-:#]+)\\s*\">");
-    result.replace(reNoScheme, "<a href=\"http://\\1\">");
+    static const QRegularExpression reNoScheme {uR"(<a\s+href="(?!https?)([a-zA-Z0-9\?%=&\/_\.\-:#]+)\s*">)"_s};
+    result.replace(reNoScheme, u"<a href=\"http://\\1\">"_s);
 
     // to preserve plain text formatting
-    result = "<p style=\"white-space: pre-wrap;\">" + result + "</p>";
+    result = u"<p style=\"white-space: pre-wrap;\">" + result + u"</p>";
     return result;
 }
-
-#ifndef DISABLE_GUI
-// Open the given path with an appropriate application
-void Utils::Misc::openPath(const QString &absolutePath)
-{
-    const QString path = Utils::Fs::fromNativePath(absolutePath);
-    // Hack to access samba shares with QDesktopServices::openUrl
-    if (path.startsWith("//"))
-        QDesktopServices::openUrl(Utils::Fs::toNativePath("file:" + path));
-    else
-        QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-}
-
-// Open the parent directory of the given path with a file manager and select
-// (if possible) the item at the given path
-void Utils::Misc::openFolderSelect(const QString &absolutePath)
-{
-    const QString path = Utils::Fs::fromNativePath(absolutePath);
-    // If the item to select doesn't exist, try to open its parent
-    if (!QFileInfo::exists(path)) {
-        openPath(path.left(path.lastIndexOf("/")));
-        return;
-    }
-#ifdef Q_OS_WIN
-    HRESULT hresult = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    PIDLIST_ABSOLUTE pidl = ::ILCreateFromPathW(reinterpret_cast<PCTSTR>(Utils::Fs::toNativePath(path).utf16()));
-    if (pidl) {
-        ::SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
-        ::ILFree(pidl);
-    }
-    if ((hresult == S_OK) || (hresult == S_FALSE))
-        ::CoUninitialize();
-#elif defined(Q_OS_UNIX) && !defined(Q_OS_MAC)
-    QProcess proc;
-    proc.start("xdg-mime", {"query", "default", "inode/directory"});
-    proc.waitForFinished();
-    QString output = proc.readLine().simplified();
-    if ((output == "dolphin.desktop") || (output == "org.kde.dolphin.desktop")) {
-        proc.startDetached("dolphin", {"--select", Utils::Fs::toNativePath(path)});
-    }
-    else if ((output == "nautilus.desktop") || (output == "org.gnome.Nautilus.desktop")
-                 || (output == "nautilus-folder-handler.desktop")) {
-        proc.start("nautilus", {"--version"});
-        proc.waitForFinished();
-        const QString nautilusVerStr = QString(proc.readLine()).remove(QRegularExpression("[^0-9.]"));
-        using NautilusVersion = Utils::Version<int, 3>;
-        if (NautilusVersion::tryParse(nautilusVerStr, {1, 0, 0}) > NautilusVersion {3, 28})
-            proc.startDetached("nautilus", {Utils::Fs::toNativePath(path)});
-        else
-            proc.startDetached("nautilus", {"--no-desktop", Utils::Fs::toNativePath(path)});
-    }
-    else if (output == "nemo.desktop") {
-        proc.startDetached("nemo", {"--no-desktop", Utils::Fs::toNativePath(path)});
-    }
-    else if ((output == "konqueror.desktop") || (output == "kfmclient_dir.desktop")) {
-        proc.startDetached("konqueror", {"--select", Utils::Fs::toNativePath(path)});
-    }
-    else {
-        // "caja" manager can't pinpoint the file, see: https://github.com/qbittorrent/qBittorrent/issues/5003
-        openPath(path.left(path.lastIndexOf("/")));
-    }
-#else
-    openPath(path.left(path.lastIndexOf("/")));
-#endif
-}
-
-#endif // DISABLE_GUI
 
 QString Utils::Misc::osName()
 {
     // static initialization for usage in signal handler
     static const QString name =
-        QString("%1 %2 %3")
+        u"%1 %2 %3"_s
         .arg(QSysInfo::prettyProductName()
             , QSysInfo::kernelVersion()
             , QSysInfo::currentCpuArchitecture());
@@ -563,28 +434,38 @@ QString Utils::Misc::osName()
 QString Utils::Misc::boostVersionString()
 {
     // static initialization for usage in signal handler
-    static const QString ver = QString("%1.%2.%3")
-                               .arg(BOOST_VERSION / 100000)
-                               .arg((BOOST_VERSION / 100) % 1000)
-                               .arg(BOOST_VERSION % 100);
+    static const QString ver = u"%1.%2.%3"_s
+        .arg(QString::number(BOOST_VERSION / 100000)
+            , QString::number((BOOST_VERSION / 100) % 1000)
+            , QString::number(BOOST_VERSION % 100));
     return ver;
 }
 
 QString Utils::Misc::libtorrentVersionString()
 {
     // static initialization for usage in signal handler
-    static const QString ver = LIBTORRENT_VERSION;
-    return ver;
+    static const auto version {QString::fromLatin1(lt::version())};
+    return version;
 }
 
-#ifdef Q_OS_WIN
-QString Utils::Misc::windowsSystemPath()
+QString Utils::Misc::opensslVersionString()
 {
-    static const QString path = []() -> QString {
-        WCHAR systemPath[64] = {0};
-        GetSystemDirectoryW(systemPath, sizeof(systemPath) / sizeof(WCHAR));
-        return QString::fromWCharArray(systemPath);
-    }();
-    return path;
+    // static initialization for usage in signal handler
+    static const auto version {QString::fromLatin1(::OpenSSL_version(OPENSSL_VERSION))
+        .section(u' ', 1, 1)};
+    return version;
 }
-#endif
+
+QString Utils::Misc::qtVersionString()
+{
+    // static initialization for usage in signal handler
+    static const auto version {QString::fromLatin1(qVersion())};
+    return version;
+}
+
+QString Utils::Misc::zlibVersionString()
+{
+    // static initialization for usage in signal handler
+    static const auto version {QString::fromLatin1(zlibVersion())};
+    return version;
+}

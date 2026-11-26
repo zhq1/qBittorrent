@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="contextMenuPolicy">
-   <enum>Qt::CustomContextMenu</enum>
+   <enum>Qt::ContextMenuPolicy::CustomContextMenu</enum>
   </property>
   <widget class="QWidget" name="centralWidget">
    <layout class="QVBoxLayout" name="centralWidgetLayout">
@@ -35,7 +35,7 @@
      <x>0</x>
      <y>0</y>
      <width>914</width>
-     <height>22</height>
+     <height>20</height>
     </rect>
    </property>
    <widget class="QMenu" name="menuEdit">
@@ -43,15 +43,16 @@
      <string>&amp;Edit</string>
     </property>
     <addaction name="actionStart"/>
-    <addaction name="actionPause"/>
-    <addaction name="actionStartAll"/>
-    <addaction name="actionPauseAll"/>
+    <addaction name="actionStop"/>
     <addaction name="separator"/>
     <addaction name="actionDelete"/>
-    <addaction name="actionTopPriority"/>
-    <addaction name="actionIncreasePriority"/>
-    <addaction name="actionDecreasePriority"/>
-    <addaction name="actionBottomPriority"/>
+    <addaction name="actionTopQueuePos"/>
+    <addaction name="actionIncreaseQueuePos"/>
+    <addaction name="actionDecreaseQueuePos"/>
+    <addaction name="actionBottomQueuePos"/>
+    <addaction name="separator"/>
+    <addaction name="actionPauseSession"/>
+    <addaction name="actionResumeSession"/>
    </widget>
    <widget class="QMenu" name="menuHelp">
     <property name="title">
@@ -75,6 +76,7 @@
      <addaction name="actionAutoExit"/>
      <addaction name="actionAutoSuspend"/>
      <addaction name="actionAutoHibernate"/>
+     <addaction name="actionAutoReboot"/>
      <addaction name="actionAutoShutdown"/>
     </widget>
     <addaction name="actionCreateTorrent"/>
@@ -112,6 +114,7 @@
     <addaction name="separator"/>
     <addaction name="actionTopToolBar"/>
     <addaction name="actionShowStatusbar"/>
+    <addaction name="actionShowFiltersSidebar"/>
     <addaction name="actionSpeedInTitleBar"/>
     <addaction name="separator"/>
     <addaction name="actionSearchWidget"/>
@@ -122,10 +125,18 @@
     <addaction name="separator"/>
     <addaction name="actionLock"/>
    </widget>
+   <widget class="QMenu" name="menuPlugins">
+    <property name="title">
+     <string>&amp;Plugins</string>
+    </property>
+    <addaction name="actionManagePlugins"/>
+    <addaction name="separator"/>
+   </widget>
    <addaction name="menuFile"/>
    <addaction name="menuEdit"/>
    <addaction name="menuView"/>
    <addaction name="menuOptions"/>
+   <addaction name="menuPlugins"/>
    <addaction name="menuHelp"/>
   </widget>
   <widget class="QToolBar" name="toolBar">
@@ -133,10 +144,10 @@
     <bool>false</bool>
    </property>
    <property name="orientation">
-    <enum>Qt::Horizontal</enum>
+    <enum>Qt::Orientation::Horizontal</enum>
    </property>
    <property name="toolButtonStyle">
-    <enum>Qt::ToolButtonFollowStyle</enum>
+    <enum>Qt::ToolButtonStyle::ToolButtonFollowStyle</enum>
    </property>
    <property name="floatable">
     <bool>false</bool>
@@ -147,16 +158,19 @@
    <attribute name="toolBarBreak">
     <bool>false</bool>
    </attribute>
-   <addaction name="actionDownloadFromURL"/>
    <addaction name="actionOpen"/>
+   <addaction name="actionDownloadFromURL"/>
    <addaction name="actionDelete"/>
    <addaction name="separator"/>
    <addaction name="actionStart"/>
-   <addaction name="actionPause"/>
-   <addaction name="actionTopPriority"/>
-   <addaction name="actionIncreasePriority"/>
-   <addaction name="actionDecreasePriority"/>
-   <addaction name="actionBottomPriority"/>
+   <addaction name="actionStop"/>
+   <addaction name="actionOpenDestinationFolder"/>
+   <addaction name="actionTopQueuePos"/>
+   <addaction name="actionIncreaseQueuePos"/>
+   <addaction name="actionDecreaseQueuePos"/>
+   <addaction name="actionBottomQueuePos"/>
+   <addaction name="separator"/>
+   <addaction name="actionCreateTorrent"/>
    <addaction name="separator"/>
    <addaction name="actionOptions"/>
    <addaction name="actionLock"/>
@@ -187,27 +201,27 @@
   </action>
   <action name="actionStart">
    <property name="text">
-    <string>&amp;Resume</string>
+    <string>Sta&amp;rt</string>
    </property>
   </action>
-  <action name="actionPause">
+  <action name="actionStop">
    <property name="text">
-    <string>&amp;Pause</string>
+    <string>Sto&amp;p</string>
    </property>
   </action>
-  <action name="actionStartAll">
+  <action name="actionResumeSession">
    <property name="text">
-    <string>R&amp;esume All</string>
+    <string>R&amp;esume Session</string>
    </property>
   </action>
-  <action name="actionPauseAll">
+  <action name="actionPauseSession">
    <property name="text">
-    <string>P&amp;ause All</string>
+    <string>Pau&amp;se Session</string>
    </property>
   </action>
   <action name="actionDelete">
    <property name="text">
-    <string>&amp;Delete</string>
+    <string>&amp;Remove</string>
    </property>
   </action>
   <action name="actionDownloadFromURL">
@@ -223,58 +237,55 @@
     <string>Torrent &amp;Creator</string>
    </property>
   </action>
-  <action name="actionSetUploadLimit">
-   <property name="text">
-    <string>Set Upload Limit...</string>
-   </property>
-  </action>
-  <action name="actionSetDownloadLimit">
-   <property name="text">
-    <string>Set Download Limit...</string>
-   </property>
-  </action>
   <action name="actionDocumentation">
    <property name="text">
     <string>&amp;Documentation</string>
    </property>
   </action>
-  <action name="actionSetGlobalDownloadLimit">
+  <action name="actionSetGlobalSpeedLimits">
    <property name="text">
-    <string>Set Global Download Limit...</string>
+    <string>Set Global Speed Limits...</string>
    </property>
   </action>
-  <action name="actionSetGlobalUploadLimit">
+  <action name="actionBottomQueuePos">
    <property name="text">
-    <string>Set Global Upload Limit...</string>
+    <string>Bottom of Queue</string>
    </property>
-  </action>
-  <action name="actionBottomPriority">
-   <property name="text">
-    <string>Minimum Priority</string>
+   <property name="toolTip">
+    <string>Move to the bottom of the queue</string>
    </property>
    <property name="visible">
     <bool>true</bool>
    </property>
   </action>
-  <action name="actionTopPriority">
+  <action name="actionTopQueuePos">
    <property name="text">
-    <string>Top Priority</string>
+    <string>Top of Queue</string>
+   </property>
+   <property name="toolTip">
+    <string>Move to the top of the queue</string>
    </property>
    <property name="visible">
     <bool>true</bool>
    </property>
   </action>
-  <action name="actionDecreasePriority">
+  <action name="actionDecreaseQueuePos">
    <property name="text">
-    <string>Decrease Priority</string>
+    <string>Move Down Queue</string>
+   </property>
+   <property name="toolTip">
+    <string>Move down in the queue</string>
    </property>
    <property name="visible">
     <bool>true</bool>
    </property>
   </action>
-  <action name="actionIncreasePriority">
+  <action name="actionIncreaseQueuePos">
    <property name="text">
-    <string>Increase Priority</string>
+    <string>Move Up Queue</string>
+   </property>
+   <property name="toolTip">
+    <string>Move up in the queue</string>
    </property>
    <property name="visible">
     <bool>true</bool>
@@ -308,6 +319,14 @@
    </property>
    <property name="text">
     <string>Status &amp;Bar</string>
+   </property>
+  </action>
+  <action name="actionShowFiltersSidebar">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>Filters Sidebar</string>
    </property>
   </action>
   <action name="actionSpeedInTitleBar">
@@ -385,7 +404,15 @@
     <bool>true</bool>
    </property>
    <property name="text">
-    <string>S&amp;hutdown System</string>
+    <string>Sh&amp;utdown System</string>
+   </property>
+  </action>
+  <action name="actionAutoReboot">
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="text">
+    <string>&amp;Reboot System</string>
    </property>
   </action>
   <action name="actionAutoShutdownDisabled">
@@ -393,7 +420,7 @@
     <bool>true</bool>
    </property>
    <property name="text">
-    <string>&amp;Disabled</string>
+    <string>&amp;Do nothing</string>
    </property>
   </action>
   <action name="actionToggleVisibility">
@@ -470,6 +497,22 @@
   <action name="actionCloseWindow">
    <property name="text">
     <string>Close Window</string>
+   </property>
+  </action>
+  <action name="actionOpenDestinationFolder">
+   <property name="text">
+    <string>Open Destination Folder</string>
+   </property>
+   <property name="iconText">
+    <string>Open Folder</string>
+   </property>
+  </action>
+  <action name="actionManagePlugins">
+   <property name="text">
+    <string>Manage Plugins...</string>
+   </property>
+   <property name="toolTip">
+    <string>Manage installed plugins</string>
    </property>
   </action>
  </widget>

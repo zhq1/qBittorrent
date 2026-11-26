@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2025  Mike Tzou (Chocobo1)
  * Copyright (C) 2011  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,43 +27,28 @@
  * exception statement from your version.
  */
 
-#ifndef POWERMANAGEMENT_H
-#define POWERMANAGEMENT_H
+#pragma once
 
-#include <QObject>
+class Inhibitor;
 
-#ifdef Q_OS_MAC
-// Require Mac OS X >= 10.5
-#include <IOKit/pwr_mgt/IOPMLib.h>
-#endif
-
-#if (defined(Q_OS_UNIX) && !defined(Q_OS_MAC)) && defined(QT_DBUS_LIB)
-// Require DBus
-class PowerManagementInhibitor;
-#endif
-
-class PowerManagement : public QObject
+class PowerManagement final
 {
-  Q_OBJECT
-
 public:
-  PowerManagement(QObject *parent = nullptr);
-  virtual ~PowerManagement();
+    enum class ActivityState
+    {
+        Busy,
+        Idle
+    };
 
-  void setActivityState(bool busy);
+    PowerManagement();
+    ~PowerManagement();
+
+    void setActivityState(ActivityState state);
 
 private:
-  bool m_busy;
+    void setBusy();
+    void setIdle();
 
-  void setBusy();
-  void setIdle();
-
-#if (defined(Q_OS_UNIX) && !defined(Q_OS_MAC)) && defined(QT_DBUS_LIB)
-  PowerManagementInhibitor *m_inhibitor;
-#endif
-#ifdef Q_OS_MAC
-  IOPMAssertionID m_assertionID;
-#endif
+    ActivityState m_state = ActivityState::Idle;
+    Inhibitor *m_inhibitor = nullptr;
 };
-
-#endif // POWERMANAGEMENT_H

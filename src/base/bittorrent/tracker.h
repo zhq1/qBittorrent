@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2015-2026  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2019  Mike Tzou (Chocobo1)
  * Copyright (C) 2010  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -27,20 +28,20 @@
  * exception statement from your version.
  */
 
-#ifndef BITTORRENT_TRACKER_H
-#define BITTORRENT_TRACKER_H
+#pragma once
 
+#include <libtorrent/entry.hpp>
+
+#include <QtTypes>
 #include <QHash>
 #include <QObject>
+#include <QSet>
 
+#include "base/bittorrent/infohash.h"
+#include "base/http/environment.h"
 #include "base/http/irequesthandler.h"
-#include "base/http/responsebuilder.h"
-#include "base/http/types.h"
-
-namespace libtorrent
-{
-    class entry;
-}
+#include "base/http/request.h"
+#include "base/http/response.h"
 
 namespace Http
 {
@@ -51,55 +52,57 @@ namespace BitTorrent
 {
     struct Peer
     {
-        QString ip;
         QByteArray peerId;
-        int port;
+        ushort port = 0;  // self-claimed by peer, might not be the same as socket port
+        bool isSeeder = false;
 
-        bool operator!=(const Peer &other) const;
-        bool operator==(const Peer &other) const;
-        QString uid() const;
-        libtorrent::entry toEntry(bool noPeerId) const;
+        // caching precomputed values
+        lt::entry::string_type address;
+        lt::entry::string_type endpoint;
+
+        QByteArray uniqueID() const;
     };
 
-    struct TrackerAnnounceRequest
-    {
-        QByteArray infoHash;
-        QString event;
-        int numwant;
-        Peer peer;
-        // Extensions
-        bool noPeerId;
-    };
+    bool operator==(const Peer &left, const Peer &right);
+    std::size_t qHash(const Peer &key, std::size_t seed = 0);
 
-    typedef QHash<QString, Peer> PeerList;
-    typedef QHash<QByteArray, PeerList> TorrentList;
-
-    /* Basic Bittorrent tracker implementation in Qt */
-    /* Following http://wiki.theory.org/BitTorrent_Tracker_Protocol */
-    class Tracker : public QObject, public Http::IRequestHandler, private Http::ResponseBuilder
+    // *Basic* Bittorrent tracker implementation
+    // [BEP-3] The BitTorrent Protocol Specification
+    // also see: https://wiki.theory.org/index.php/BitTorrentSpecification#Tracker_HTTP.2FHTTPS_Protocol
+    class Tracker final : public QObject, public Http::IRequestHandler
     {
         Q_OBJECT
-        Q_DISABLE_COPY(Tracker)
+        Q_DISABLE_COPY_MOVE(Tracker)
+
+        struct TrackerAnnounceRequest;
+
+        struct TorrentStats
+        {
+            qint64 seeders = 0;
+            QSet<Peer> peers;
+
+            void setPeer(const Peer &peer);
+            bool removePeer(const Peer &peer);
+        };
 
     public:
         explicit Tracker(QObject *parent = nullptr);
-        ~Tracker();
 
         bool start();
-        Http::Response processRequest(const Http::Request &request, const Http::Environment &env);
 
     private:
-        void respondToAnnounceRequest();
-        void registerPeer(const TrackerAnnounceRequest &annonceReq);
-        void unregisterPeer(const TrackerAnnounceRequest &annonceReq);
-        void replyWithPeerList(const TrackerAnnounceRequest &annonceReq);
+        void processRequest(const Http::Request &request, const Http::Environment &env, Http::ResponseWriter &responseWriter) override;
+        void processAnnounceRequest();
 
-        Http::Server *m_server;
-        TorrentList m_torrents;
+        void registerPeer(const TrackerAnnounceRequest &announceReq);
+        void unregisterPeer(const TrackerAnnounceRequest &announceReq);
+        void prepareAnnounceResponse(const TrackerAnnounceRequest &announceReq);
 
+        Http::Server *m_server = nullptr;
         Http::Request m_request;
         Http::Environment m_env;
+        Http::Response m_response;
+
+        QHash<TorrentID, TorrentStats> m_torrents;
     };
 }
-
-#endif // BITTORRENT_TRACKER_H

@@ -30,70 +30,35 @@
 
 #include "rss_article.h"
 
-#include <stdexcept>
-#include <QJsonObject>
 #include <QVariant>
 
+#include "base/bittorrent/torrentdescriptor.h"
+#include "base/global.h"
 #include "rss_feed.h"
 
 using namespace RSS;
 
-namespace
-{
-    QVariantHash articleDataFromJSON(const QJsonObject &jsonObj)
-    {
-        auto varHash = jsonObj.toVariantHash();
-        // JSON object store DateTime as string so we need to convert it
-        varHash[Article::KeyDate] =
-                QDateTime::fromString(jsonObj.value(Article::KeyDate).toString(), Qt::RFC2822Date);
-
-        return varHash;
-    }
-}
-
-const QString Article::KeyId(QStringLiteral("id"));
-const QString Article::KeyDate(QStringLiteral("date"));
-const QString Article::KeyTitle(QStringLiteral("title"));
-const QString Article::KeyAuthor(QStringLiteral("author"));
-const QString Article::KeyDescription(QStringLiteral("description"));
-const QString Article::KeyTorrentURL(QStringLiteral("torrentURL"));
-const QString Article::KeyLink(QStringLiteral("link"));
-const QString Article::KeyIsRead(QStringLiteral("isRead"));
+const QString Article::KeyId = u"id"_s;
+const QString Article::KeyDate = u"date"_s;
+const QString Article::KeyTitle = u"title"_s;
+const QString Article::KeyAuthor = u"author"_s;
+const QString Article::KeyDescription = u"description"_s;
+const QString Article::KeyTorrentURL = u"torrentURL"_s;
+const QString Article::KeyLink = u"link"_s;
+const QString Article::KeyIsRead = u"isRead"_s;
 
 Article::Article(Feed *feed, const QVariantHash &varHash)
     : QObject(feed)
-    , m_feed(feed)
-    , m_guid(varHash.value(KeyId).toString())
-    , m_date(varHash.value(KeyDate).toDateTime())
-    , m_title(varHash.value(KeyTitle).toString())
-    , m_author(varHash.value(KeyAuthor).toString())
-    , m_description(varHash.value(KeyDescription).toString())
-    , m_torrentURL(varHash.value(KeyTorrentURL).toString())
-    , m_link(varHash.value(KeyLink).toString())
-    , m_isRead(varHash.value(KeyIsRead, false).toBool())
-    , m_data(varHash)
-{
-    if (!m_date.isValid())
-        throw std::runtime_error("Bad RSS Article data");
-
-    // If item does not have a guid, fall back to some other identifier
-    if (m_guid.isEmpty())
-        m_guid = varHash.value(KeyTorrentURL).toString();
-    if (m_guid.isEmpty())
-        m_guid = varHash.value(KeyTitle).toString();
-    if (m_guid.isEmpty())
-        throw std::runtime_error("Bad RSS Article data");
-
-    m_data[KeyId] = m_guid;
-
-    if (m_torrentURL.isEmpty()) {
-        m_torrentURL = m_link;
-        m_data[KeyTorrentURL] = m_torrentURL;
-    }
-}
-
-Article::Article(Feed *feed, const QJsonObject &jsonObj)
-    : Article(feed, articleDataFromJSON(jsonObj))
+    , m_feed {feed}
+    , m_guid {varHash.value(KeyId).toString()}
+    , m_date {varHash.value(KeyDate).toDateTime()}
+    , m_title {varHash.value(KeyTitle).toString()}
+    , m_author {varHash.value(KeyAuthor).toString()}
+    , m_description {varHash.value(KeyDescription).toString()}
+    , m_torrentURL {varHash.value(KeyTorrentURL).toString()}
+    , m_link {varHash.value(KeyLink).toString()}
+    , m_isRead {varHash.value(KeyIsRead, false).toBool()}
+    , m_data {varHash}
 {
 }
 
@@ -144,25 +109,25 @@ QVariantHash Article::data() const
 
 void Article::markAsRead()
 {
-    if (!m_isRead) {
+    if (!m_isRead)
+    {
         m_isRead = true;
         m_data[KeyIsRead] = m_isRead;
         emit read(this);
     }
 }
 
-QJsonObject Article::toJsonObject() const
-{
-    auto jsonObj = QJsonObject::fromVariantHash(m_data);
-    // JSON object doesn't support DateTime so we need to convert it
-    jsonObj[KeyDate] = m_date.toString(Qt::RFC2822Date);
-
-    return jsonObj;
-}
-
-bool Article::articleDateRecentThan(Article *article, const QDateTime &date)
+bool Article::articleDateRecentThan(const Article *article, const QDateTime &date)
 {
     return article->date() > date;
+}
+
+bool Article::isSupportedTorrentURL(const QString &url)
+{
+    return url.startsWith(u"http:"_s, Qt::CaseInsensitive)
+            || url.startsWith(u"https:"_s, Qt::CaseInsensitive)
+            || url.startsWith(u"magnet:"_s, Qt::CaseInsensitive)
+            || BitTorrent::TorrentDescriptor::parse(url).has_value();
 }
 
 Feed *Article::feed() const

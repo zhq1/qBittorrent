@@ -26,39 +26,27 @@
  * exception statement from your version.
  */
 
-#ifndef PEERLISTSORTMODEL_H
-#define PEERLISTSORTMODEL_H
+#pragma once
 
 #include <QSortFilterProxyModel>
 
-#include "peerlistdelegate.h"
+#include "base/utils/compare.h"
 
-class PeerListSortModel : public QSortFilterProxyModel
+class PeerListSortModel final : public QSortFilterProxyModel
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(PeerListSortModel)
 
 public:
-    PeerListSortModel(QObject *parent = nullptr)
-        : QSortFilterProxyModel(parent)
+    enum
     {
-    }
+        UnderlyingDataRole = Qt::UserRole
+    };
 
-protected:
-    bool lessThan(const QModelIndex &left, const QModelIndex &right) const
-    {
-        switch (sortColumn()) {
-        case PeerListDelegate::IP:
-        case PeerListDelegate::CLIENT: {
-                const QString strL = left.data().toString();
-                const QString strR = right.data().toString();
-                const int result = Utils::String::naturalCompare(strL, strR, Qt::CaseInsensitive);
-                return (result < 0);
-            }
-            break;
-        default:
-            return QSortFilterProxyModel::lessThan(left, right);
-        };
-    }
+    explicit PeerListSortModel(QObject *parent = nullptr);
+
+private:
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+
+    Utils::Compare::NaturalLessThan<Qt::CaseInsensitive> m_naturalLessThan;
 };
-
-#endif // PEERLISTSORTMODEL_H

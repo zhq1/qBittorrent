@@ -34,20 +34,21 @@
 #include <QRegularExpression>
 #include <QStringList>
 
+#include "base/global.h"
+
 using namespace RSS;
 
-const QChar Item::PathSeparator('\\');
+const QChar Item::PathSeparator = u'\\';
 
 Item::Item(const QString &path)
     : m_path(path)
 {
 }
 
-Item::~Item() {}
-
 void Item::setPath(const QString &path)
 {
-    if (path != m_path) {
+    if (path != m_path)
+    {
         m_path = path;
         emit pathChanged(this);
     }
@@ -65,11 +66,12 @@ QString Item::name() const
 
 bool Item::isValidPath(const QString &path)
 {
-    static const QRegularExpression re(
-                QString(R"(\A[^\%1]+(\%1[^\%1]+)*\z)").arg(Item::PathSeparator)
-                , QRegularExpression::DontCaptureOption | QRegularExpression::OptimizeOnFirstUsageOption);
+    const QRegularExpression re(
+                uR"(\A[^\%1]+(\%1[^\%1]+)*\z)"_s.arg(Item::PathSeparator)
+                , QRegularExpression::DontCaptureOption);
 
-    if (path.isEmpty() || !re.match(path).hasMatch()) {
+    if (path.isEmpty() || !re.match(path).hasMatch())
+    {
         qDebug() << "Incorrect RSS Item path:" << path;
         return false;
     }
@@ -81,8 +83,8 @@ QString Item::joinPath(const QString &path1, const QString &path2)
 {
     if (path1.isEmpty())
         return path2;
-    else
-        return path1 + Item::PathSeparator + path2;
+
+    return (path1 + Item::PathSeparator + path2);
 }
 
 QStringList Item::expandPath(const QString &path)
@@ -92,9 +94,10 @@ QStringList Item::expandPath(const QString &path)
     //    if (!isValidRSSFolderName(folder))
     //        return result;
 
-    int index = 0;
-    while ((index = path.indexOf(Item::PathSeparator, index)) >= 0) {
-        result << path.left(index);
+    qsizetype index = 0;
+    while ((index = path.indexOf(Item::PathSeparator, index)) >= 0)
+    {
+        result << path.first(index);
         ++index;
     }
     result << path;
@@ -104,12 +107,12 @@ QStringList Item::expandPath(const QString &path)
 
 QString Item::parentPath(const QString &path)
 {
-    int pos;
-    return ((pos = path.lastIndexOf(Item::PathSeparator)) >= 0 ? path.left(pos) : "");
+    const qsizetype pos = path.lastIndexOf(Item::PathSeparator);
+    return (pos >= 0) ? path.first(pos) : QString();
 }
 
 QString Item::relativeName(const QString &path)
 {
-    int pos;
-    return ((pos = path.lastIndexOf(Item::PathSeparator)) >= 0 ? path.right(path.size() - (pos + 1)) : path);
+    const qsizetype pos = path.lastIndexOf(Item::PathSeparator);
+    return (pos >= 0) ? path.sliced(pos + 1) : path;
 }

@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2024  Mike Tzou (Chocobo1)
+ * Copyright (C) 2015-2023  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -26,47 +27,23 @@
  * exception statement from your version.
  */
 
-#ifndef BITTORRENT_TRACKERENTRY_H
-#define BITTORRENT_TRACKERENTRY_H
+#pragma once
 
-#include <libtorrent/torrent_info.hpp>
-#include <libtorrent/version.hpp>
-#if LIBTORRENT_VERSION_NUM >= 10100
-#include <libtorrent/announce_entry.hpp>
-#endif
+#include <QtContainerFwd>
+#include <QString>
 
-class QString;
+class QStringView;
 
 namespace BitTorrent
 {
-    class TrackerEntry
+    struct TrackerEntry
     {
-    public:
-        enum Status
-        {
-            NotContacted,
-            Working,
-            Updating,
-            NotWorking
-        };
-
-        TrackerEntry(const QString &url);
-        TrackerEntry(const libtorrent::announce_entry &nativeEntry);
-        TrackerEntry(const TrackerEntry &other);
-
-        QString url() const;
-        int tier() const;
-        Status status() const;
-
-        void setTier(int value);
-        TrackerEntry &operator=(const TrackerEntry &other);
-        bool operator==(const TrackerEntry &other) const;
-
-        libtorrent::announce_entry nativeEntry() const;
-
-    private:
-        libtorrent::announce_entry m_nativeEntry;
+        QString url {};
+        int tier = 0;
     };
-}
 
-#endif // BITTORRENT_TRACKERENTRY_H
+    QList<TrackerEntry> parseTrackerEntries(QStringView str);
+
+    bool operator==(const TrackerEntry &left, const TrackerEntry &right);
+    std::size_t qHash(const TrackerEntry &key, std::size_t seed = 0);
+}

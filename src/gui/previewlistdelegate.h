@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2023  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,77 +27,23 @@
  * exception statement from your version.
  */
 
-#ifndef PREVIEWLISTDELEGATE_H
-#define PREVIEWLISTDELEGATE_H
+#pragma once
 
-#include <QApplication>
-#include <QItemDelegate>
-#include <QModelIndex>
-#include <QPainter>
-#include <QStyleOptionProgressBar>
-#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 
-#ifdef Q_OS_WIN
-#include <QProxyStyle>
-#endif
+#include "progressbarpainter.h"
 
-#include "base/utils/misc.h"
-#include "base/utils/string.h"
-#include "previewselectdialog.h"
-
-class PreviewListDelegate : public QItemDelegate
+class PreviewListDelegate final : public QStyledItemDelegate
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(PreviewListDelegate)
 
 public:
-    PreviewListDelegate(QObject *parent = nullptr)
-        : QItemDelegate(parent)
-    {
-    }
+    explicit PreviewListDelegate(QObject *parent = nullptr);
 
-    ~PreviewListDelegate() {}
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+    QWidget *createEditor(QWidget *, const QStyleOptionViewItem &, const QModelIndex &) const override;
 
-    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const
-    {
-        painter->save();
-        QStyleOptionViewItem opt = QItemDelegate::setOptions(index, option);
-
-        switch (index.column()) {
-        case PreviewSelectDialog::SIZE:
-            QItemDelegate::drawBackground(painter, opt, index);
-            QItemDelegate::drawDisplay(painter, opt, option.rect, Utils::Misc::friendlyUnit(index.data().toLongLong()));
-            break;
-        case PreviewSelectDialog::PROGRESS: {
-                QStyleOptionProgressBar newopt;
-                qreal progress = index.data().toDouble() * 100.;
-                newopt.rect = opt.rect;
-                newopt.text = ((progress == 100.0) ? QString("100%") : Utils::String::fromDouble(progress, 1) + "%");
-                newopt.progress = static_cast<int>(progress);
-                newopt.maximum = 100;
-                newopt.minimum = 0;
-                newopt.state |= QStyle::State_Enabled;
-                newopt.textVisible = true;
-#ifndef Q_OS_WIN
-                QApplication::style()->drawControl(QStyle::CE_ProgressBar, &newopt, painter);
-#else
-                // XXX: To avoid having the progress text on the right of the bar
-                QProxyStyle st("fusion");
-                st.drawControl(QStyle::CE_ProgressBar, &newopt, painter, 0);
-#endif
-            }
-            break;
-        default:
-            QItemDelegate::paint(painter, option, index);
-        }
-
-        painter->restore();
-    }
-
-    QWidget *createEditor(QWidget *, const QStyleOptionViewItem &, const QModelIndex &) const
-    {
-        // No editor here
-        return nullptr;
-    }
+private:
+    ProgressBarPainter m_progressBarPainter;
 };
-
-#endif // PREVIEWLISTDELEGATE_H

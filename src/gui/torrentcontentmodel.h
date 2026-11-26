@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022-2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,57 +27,99 @@
  * exception statement from your version.
  */
 
-#ifndef TORRENTCONTENTMODEL_H
-#define TORRENTCONTENTMODEL_H
+#pragma once
 
+#include <QtContainerFwd>
 #include <QAbstractItemModel>
-#include <QModelIndex>
-#include <QVariant>
-#include <QVector>
+#include <QList>
 
-#include "base/bittorrent/torrentinfo.h"
+#include "base/indexrange.h"
+#include "base/pathfwd.h"
 #include "torrentcontentmodelitem.h"
 
 class QFileIconProvider;
+class QMimeData;
+class QModelIndex;
+class QVariant;
+
 class TorrentContentModelFile;
 
-class TorrentContentModel : public QAbstractItemModel
+namespace BitTorrent
+{
+    class TorrentContentHandler;
+}
+
+class TorrentContentModel final : public QAbstractItemModel
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(TorrentContentModel)
 
 public:
-    TorrentContentModel(QObject *parent = nullptr);
-    ~TorrentContentModel();
+    enum Roles
+    {
+        UnderlyingDataRole = Qt::UserRole
+    };
 
-    void updateFilesProgress(const QVector<qreal> &fp);
-    void updateFilesPriorities(const QVector<int> &fprio);
-    void updateFilesAvailability(const QVector<qreal> &fa);
-    QVector<int> getFilePriorities() const;
-    bool allFiltered() const;
-    int columnCount(const QModelIndex &parent = QModelIndex()) const override;
-    bool setData(const QModelIndex &index, const QVariant& value, int role = Qt::EditRole) override;
+    explicit TorrentContentModel(QObject *parent = nullptr);
+    ~TorrentContentModel() override;
+
+    void setContentHandler(BitTorrent::TorrentContentHandler *contentHandler);
+    BitTorrent::TorrentContentHandler *contentHandler() const;
+
+    void refresh();
+
+    QList<BitTorrent::DownloadPriority> getFilePriorities() const;
     TorrentContentModelItem::ItemType itemType(const QModelIndex &index) const;
-    int getFileIndex(const QModelIndex &index);
+    int getFileIndex(const QModelIndex &index) const;
+    QSet<int> getFileIndexes(const QModelIndex &itemIndex) const;
+    Path getItemPath(const QModelIndex &index) const;
+
+    int columnCount(const QModelIndex &parent = {}) const override;
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     Qt::ItemFlags flags(const QModelIndex &index) const override;
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
-    QModelIndex index(int row, int column, const QModelIndex& parent = QModelIndex()) const override;
+    QModelIndex index(int row, int column, const QModelIndex &parent = {}) const override;
     QModelIndex parent(const QModelIndex &index) const override;
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
-    void clear();
-    void setupModelData(const BitTorrent::TorrentInfo &info);
+    int rowCount(const QModelIndex &parent = {}) const override;
+
+    QModelIndex index(const Path &itemPath) const;
+    QModelIndex index(const TorrentContentModelItem *item) const;
 
 signals:
-    void filteredFilesChanged();
-
-public slots:
-    void selectAll();
-    void selectNone();
+    void renameFailed(const QString &errorMessage);
 
 private:
-    TorrentContentModelFolder *m_rootItem;
-    QVector<TorrentContentModelFile *> m_filesIndex;
-    QFileIconProvider *m_fileIconProvider;
-};
+    using ColumnInterval = IndexInterval<int>;
 
-#endif // TORRENTCONTENTMODEL_H
+    enum PopulateFolderFlags
+    {
+        None = 0,
+        SuppressInsertRowsNotify = 1
+    };
+
+    QMimeData *mimeData(const QModelIndexList &indexes) const override;
+    QStringList mimeTypes() const override;
+    void populate();
+    TorrentContentModelFolder *populateFolder(const Path &folderPath, PopulateFolderFlags flags = None);
+    void removeEmptyBranch(const Path &folderPath);
+    void updateItemByPathMapping(const Path &oldFolderPath, const Path &newFolderPath);
+
+    void onMetadataReceived();
+    void onFileRenamed(int index, const Path &oldFilePath);
+    void onFolderRenamed(const Path &newFolderPath, const Path &oldFolderPath);
+    void onFolderRenamingFailed(const Path &newFolderPath, const Path &oldFolderPath
+            , const QHash<int, Path> &renamedFiles, const QList<int> &failedFileIndexes);
+
+    void updateFilesProgress();
+    void updateFilesPriorities();
+    void updateFilesAvailability();
+    bool setItemPriority(const QModelIndex &index, BitTorrent::DownloadPriority priority);
+    void notifySubtreeUpdated(const QModelIndex &index, const QList<ColumnInterval> &columns);
+
+    BitTorrent::TorrentContentHandler *m_contentHandler = nullptr;
+    TorrentContentModelFolder *m_rootItem = nullptr;
+    QList<TorrentContentModelFile *> m_filesIndex;
+    QHash<Path, TorrentContentModelItem *> m_itemByPath;
+    QFileIconProvider *m_fileIconProvider = nullptr;
+};

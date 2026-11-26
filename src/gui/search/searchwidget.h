@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015, 2018  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2015-2025  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2020, Will Da Silva <will@willdasilva.xyz>
  * Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -29,14 +30,17 @@
 
 #pragma once
 
-#include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QWidget>
 
-class QSignalMapper;
-class QTabWidget;
+#include "base/utils/thread.h"
+#include "gui/guiapplicationcomponent.h"
 
-class MainWindow;
+class QEvent;
+class QObject;
+class QStringListModel;
+
 class SearchJobWidget;
 
 namespace Ui
@@ -44,45 +48,74 @@ namespace Ui
     class SearchWidget;
 }
 
-class SearchWidget : public QWidget
+class SearchWidget : public GUIApplicationComponent<QWidget>
 {
     Q_OBJECT
-    Q_DISABLE_COPY(SearchWidget)
+    Q_DISABLE_COPY_MOVE(SearchWidget)
 
 public:
-    explicit SearchWidget(MainWindow *mainWindow);
+    explicit SearchWidget(IGUIApplication *app, QWidget *parent);
     ~SearchWidget() override;
 
     void giveFocusToSearchInput();
 
-private slots:
-    void on_searchButton_clicked();
-    void on_downloadButton_clicked();
-    void on_goToDescBtn_clicked();
-    void on_copyURLBtn_clicked();
-    void on_pluginsButton_clicked();
+signals:
+    void searchFinished(bool failed);
 
 private:
-    void tabChanged(int index);
+    bool eventFilter(QObject *object, QEvent *event) override;
+
+    void onPreferencesChanged();
+
+    void pluginsButtonClicked();
+    void searchButtonClicked();
+    void stopButtonClicked();
+    void searchTextEdited(const QString &text);
+    void currentTabChanged(int index);
+
+    void tabStatusChanged(SearchJobWidget *tab);
+
     void closeTab(int index);
-    void resultsCountUpdated();
-    void tabStatusChanged(QWidget *tab);
+    void closeAllTabs();
+    void refreshTab(SearchJobWidget *searchJobWidget);
+    void showTabMenu(int index);
+
     void selectMultipleBox(int index);
+    void toggleFocusBetweenLineEdits();
+    void adjustSearchButton();
 
     void fillCatCombobox();
     void fillPluginComboBox();
     void selectActivePage();
-    void searchTextEdited(QString);
-    void updateButtons();
 
     QString selectedCategory() const;
-    QString selectedPlugin() const;
+    QStringList selectedPlugins() const;
 
-    Ui::SearchWidget *m_ui;
-    QSignalMapper *m_tabStatusChangedMapper;
+    QString generateTabID() const;
+    int addTab(const QString &tabID, SearchJobWidget *searchJobWdget);
+
+    void loadHistory();
+    void restoreSession();
+    void updateHistory(const QString &newSearchPattern);
+    void saveSession();
+
+    void createSearchPatternCompleter();
+
+    Ui::SearchWidget *m_ui = nullptr;
     QPointer<SearchJobWidget> m_currentSearchTab; // Selected tab
-    QPointer<SearchJobWidget> m_activeSearchTab; // Tab with running search
-    QList<SearchJobWidget *> m_allTabs; // To store all tabs
-    MainWindow *m_mainWindow;
-    bool m_isNewQueryString;
+    bool m_isNewQueryString = false;
+    QHash<QString, SearchJobWidget *> m_tabWidgets;
+
+    bool m_storeOpenedTabs = false;
+    bool m_storeOpenedTabsResults = false;
+    bool m_isSessionRestored = false;
+    bool m_isSessionChanged = false;
+    int m_historyLength = 0;
+
+    Utils::Thread::UniquePtr m_ioThread;
+
+    class DataStorage;
+    DataStorage *m_dataStorage = nullptr;
+
+    QStringListModel *m_searchPatternCompleterModel = nullptr;
 };

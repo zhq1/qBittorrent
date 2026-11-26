@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2023  Mike Tzou (Chocobo1)
  * Copyright (C) 2018  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
@@ -28,14 +29,27 @@
 
 #pragma once
 
-namespace Dict
+namespace Algorithm
 {
-    // To be used with QMap, QHash and it's variants
-    template <typename Dictionary, typename BinaryPredicate>
-    void removeIf(Dictionary &&dict, BinaryPredicate p)
+    template <typename T>
+    concept HasMappedType = requires
+    {
+        typename T::mapped_type;
+    };
+
+    // To be used with associative array types, such as QMap, QHash and its variants
+    template <HasMappedType T, typename BinaryPredicate>
+    void removeIf(T &dict, BinaryPredicate &&p)
     {
         auto it = dict.begin();
         while (it != dict.end())
-            it = (p(it.key(), it.value()) ? dict.erase(it) : it + 1);
+            it = (p(it.key(), it.value()) ? dict.erase(it) : ++it);
+    }
+
+    template <typename List>
+    List sorted(List list)
+    {
+        list.sort();
+        return list;
     }
 }

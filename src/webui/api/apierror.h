@@ -32,20 +32,21 @@
 
 enum class APIErrorType
 {
+    AccessDenied,
     BadParams,
     BadData,
+    Conflict,
     NotFound,
-    AccessDenied,
-    Conflict
+    Unauthorized
 };
 
 class APIError : public RuntimeError
 {
 public:
-    explicit APIError(APIErrorType type, const QString &message = "");
+    explicit APIError(APIErrorType type, const QString &message = {});
 
     APIErrorType type() const;
 
 private:
-    const APIErrorType m_type;
+    APIErrorType m_type;
 };

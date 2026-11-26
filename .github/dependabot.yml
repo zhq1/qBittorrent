@@ -1,0 +1,41 @@
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    commit-message:
+      prefix: "GHA CI"
+    groups:
+      GHA_CI-dependency-update:
+        patterns:
+          - "*"
+    labels:
+      - "CI"
+    schedule:
+      interval: "monthly"
+
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    commit-message:
+      prefix: "GHA CI"
+    groups:
+      GHA_CI-dependency-update:
+        patterns:
+          - "*"
+    labels:
+      - "CI"
+    schedule:
+      interval: "monthly"
+
+  - package-ecosystem: "npm"
+    directory: "/src/webui/www"
+    commit-message:
+      prefix: "WebUI"
+    groups:
+      WebUI-dependency-update:
+        patterns:
+          - "*"
+    labels:
+      - "WebUI"
+    schedule:
+      interval: "monthly"

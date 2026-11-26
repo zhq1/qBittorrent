@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2015-2024  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,31 +28,54 @@
 
 #pragma once
 
-#include <QSet>
-#include <QString>
-#include <QVector>
+#include <optional>
 
-#include "../tristatebool.h"
+#include <QList>
+#include <QMetaType>
+#include <QString>
+
+#include "base/path.h"
+#include "base/tagset.h"
+#include "sharelimits.h"
+#include "sslparameters.h"
+#include "torrent.h"
+#include "torrentcontentlayout.h"
+
+class QJsonObject;
 
 namespace BitTorrent
 {
+    enum class DownloadPriority;
+
     struct AddTorrentParams
     {
         QString name;
         QString category;
-        QSet<QString> tags;
-        QString savePath;
-        bool disableTempPath = false; // e.g. for imported torrents
+        TagSet tags;
+        Path savePath;
+        std::optional<bool> useDownloadPath;
+        Path downloadPath;
         bool sequential = false;
         bool firstLastPiecePriority = false;
-        TriStateBool addForced;
-        TriStateBool addPaused;
-        QVector<int> filePriorities; // used if TorrentInfo is set
-        bool ignoreShareLimits = false;
-        bool skipChecking = false;
-        TriStateBool createSubfolder;
-        TriStateBool useAutoTMM;
+        bool addForced = false;
+        std::optional<bool> addToQueueTop;
+        std::optional<bool> addStopped;
+        std::optional<Torrent::StopCondition> stopCondition;
+        PathList filePaths; // used if TorrentInfo is set
+        QList<DownloadPriority> filePriorities; // used if TorrentInfo is set
+        bool seedMode = false;
+        std::optional<BitTorrent::TorrentContentLayout> contentLayout;
+        std::optional<bool> useAutoTMM;
         int uploadLimit = -1;
         int downloadLimit = -1;
+        ShareLimits shareLimits;
+        SSLParameters sslParameters;
+
+        friend bool operator==(const AddTorrentParams &lhs, const AddTorrentParams &rhs) = default;
     };
+
+    AddTorrentParams parseAddTorrentParams(const QJsonObject &jsonObj);
+    QJsonObject serializeAddTorrentParams(const AddTorrentParams &params);
 }
+
+Q_DECLARE_METATYPE(BitTorrent::AddTorrentParams)

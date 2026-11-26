@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2014  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2014-2025  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,96 +28,72 @@
 
 #include "torrentfilter.h"
 
-#include "bittorrent/torrenthandle.h"
+#include <algorithm>
 
-const QString TorrentFilter::AnyCategory;
-const QStringSet TorrentFilter::AnyHash = (QStringSet() << QString());
-const QString TorrentFilter::AnyTag;
+#include <QUrl>
 
-const TorrentFilter TorrentFilter::DownloadingTorrent(TorrentFilter::Downloading);
-const TorrentFilter TorrentFilter::SeedingTorrent(TorrentFilter::Seeding);
-const TorrentFilter TorrentFilter::CompletedTorrent(TorrentFilter::Completed);
-const TorrentFilter TorrentFilter::PausedTorrent(TorrentFilter::Paused);
-const TorrentFilter TorrentFilter::ResumedTorrent(TorrentFilter::Resumed);
-const TorrentFilter TorrentFilter::ActiveTorrent(TorrentFilter::Active);
-const TorrentFilter TorrentFilter::InactiveTorrent(TorrentFilter::Inactive);
-const TorrentFilter TorrentFilter::ErroredTorrent(TorrentFilter::Errored);
+#include "base/bittorrent/infohash.h"
+#include "base/bittorrent/torrent.h"
+#include "base/bittorrent/trackerentrystatus.h"
+#include "base/global.h"
 
-using BitTorrent::TorrentHandle;
-using BitTorrent::TorrentState;
+using namespace BitTorrent;
 
-TorrentFilter::TorrentFilter()
-    : m_type(All)
+const std::optional<TorrentIDSet> TorrentFilter::AnyID;
+const std::optional<QString> TorrentFilter::AnyCategory;
+const std::optional<Tag> TorrentFilter::AnyTag;
+const std::optional<QString> TorrentFilter::AnyTrackerHost;
+const std::optional<TorrentAnnounceStatus> TorrentFilter::AnyAnnounceStatus;
+
+QString getTrackerHost(const QString &url)
+{
+    // We want the hostname.
+    if (const QString host = QUrl(url).host(); !host.isEmpty())
+        return host;
+
+    // If failed to parse the domain, original input should be returned
+    return url;
+}
+
+TorrentFilter::TorrentFilter(const Status status, const std::optional<TorrentIDSet> &idSet, const std::optional<QString> &category
+        , const std::optional<Tag> &tag, const std::optional<bool> &isPrivate, const std::optional<QString> &trackerHost
+        , const std::optional<TorrentAnnounceStatus> &announceStatus)
+    : m_status {status}
+    , m_category {category}
+    , m_tag {tag}
+    , m_idSet {idSet}
+    , m_private {isPrivate}
+    , m_trackerHost {trackerHost}
+    , m_announceStatus {announceStatus}
 {
 }
 
-TorrentFilter::TorrentFilter(const Type type, const QStringSet &hashSet, const QString &category, const QString &tag)
-    : m_type(type)
-    , m_category(category)
-    , m_tag(tag)
-    , m_hashSet(hashSet)
+bool TorrentFilter::setStatus(const Status status)
 {
-}
-
-TorrentFilter::TorrentFilter(const QString &filter, const QStringSet &hashSet, const QString &category, const QString &tag)
-    : m_type(All)
-    , m_category(category)
-    , m_tag(tag)
-    , m_hashSet(hashSet)
-{
-    setTypeByName(filter);
-}
-
-bool TorrentFilter::setType(Type type)
-{
-    if (m_type != type) {
-        m_type = type;
+    if (m_status != status)
+    {
+        m_status = status;
         return true;
     }
 
     return false;
 }
 
-bool TorrentFilter::setTypeByName(const QString &filter)
+bool TorrentFilter::setTorrentIDSet(const std::optional<TorrentIDSet> &idSet)
 {
-    Type type = All;
-
-    if (filter == "downloading")
-        type = Downloading;
-    else if (filter == "seeding")
-        type = Seeding;
-    else if (filter == "completed")
-        type = Completed;
-    else if (filter == "paused")
-        type = Paused;
-    else if (filter == "resumed")
-        type = Resumed;
-    else if (filter == "active")
-        type = Active;
-    else if (filter == "inactive")
-        type = Inactive;
-    else if (filter == "errored")
-        type = Errored;
-
-    return setType(type);
-}
-
-bool TorrentFilter::setHashSet(const QStringSet &hashSet)
-{
-    if (m_hashSet != hashSet) {
-        m_hashSet = hashSet;
+    if (m_idSet != idSet)
+    {
+        m_idSet = idSet;
         return true;
     }
 
     return false;
 }
 
-bool TorrentFilter::setCategory(const QString &category)
+bool TorrentFilter::setCategory(const std::optional<QString> &category)
 {
-    // QString::operator==() doesn't distinguish between empty and null strings.
-    if ((m_category != category)
-            || (m_category.isNull() && !category.isNull())
-            || (!m_category.isNull() && category.isNull())) {
+    if (m_category != category)
+    {
         m_category = category;
         return true;
     }
@@ -125,12 +101,10 @@ bool TorrentFilter::setCategory(const QString &category)
     return false;
 }
 
-bool TorrentFilter::setTag(const QString &tag)
+bool TorrentFilter::setTag(const std::optional<Tag> &tag)
 {
-    // QString::operator==() doesn't distinguish between empty and null strings.
-    if ((m_tag != tag)
-        || (m_tag.isNull() && !tag.isNull())
-        || (!m_tag.isNull() && tag.isNull())) {
+    if (m_tag != tag)
+    {
         m_tag = tag;
         return true;
     }
@@ -138,16 +112,55 @@ bool TorrentFilter::setTag(const QString &tag)
     return false;
 }
 
-bool TorrentFilter::match(TorrentHandle *const torrent) const
+bool TorrentFilter::setPrivate(const std::optional<bool> isPrivate)
 {
-    if (!torrent) return false;
+    if (m_private != isPrivate)
+    {
+        m_private = isPrivate;
+        return true;
+    }
 
-    return (matchState(torrent) && matchHash(torrent) && matchCategory(torrent) && matchTag(torrent));
+    return false;
 }
 
-bool TorrentFilter::matchState(BitTorrent::TorrentHandle *const torrent) const
+bool TorrentFilter::setTrackerHost(const std::optional<QString> &trackerHost)
 {
-    switch (m_type) {
+    if (m_trackerHost != trackerHost)
+    {
+        m_trackerHost = trackerHost;
+        return true;
+    }
+
+    return false;
+}
+
+bool TorrentFilter::setAnnounceStatus(const std::optional<TorrentAnnounceStatus> &announceStatus)
+{
+    if (m_announceStatus != announceStatus)
+    {
+        m_announceStatus = announceStatus;
+        return true;
+    }
+
+    return false;
+}
+
+bool TorrentFilter::match(const Torrent *const torrent) const
+{
+    Q_ASSERT(torrent);
+    if (!torrent) [[unlikely]]
+        return false;
+
+    return (matchStatus(torrent) && matchHash(torrent) && matchCategory(torrent)
+            && matchTag(torrent) && matchPrivate(torrent) && matchTracker(torrent));
+}
+
+bool TorrentFilter::matchStatus(const Torrent *const torrent) const
+{
+    const TorrentState state = torrent->state();
+
+    switch (m_status)
+    {
     case All:
         return true;
     case Downloading:
@@ -156,37 +169,124 @@ bool TorrentFilter::matchState(BitTorrent::TorrentHandle *const torrent) const
         return torrent->isUploading();
     case Completed:
         return torrent->isCompleted();
-    case Paused:
-        return torrent->isPaused();
-    case Resumed:
-        return torrent->isResumed();
+    case Stopped:
+        return torrent->isStopped();
+    case Running:
+        return torrent->isRunning();
     case Active:
         return torrent->isActive();
     case Inactive:
         return torrent->isInactive();
+    case Stalled:
+        return (state == TorrentState::StalledUploading)
+                || (state == TorrentState::StalledDownloading);
+    case StalledUploading:
+        return state == TorrentState::StalledUploading;
+    case StalledDownloading:
+        return state == TorrentState::StalledDownloading;
+    case Checking:
+        return (state == TorrentState::CheckingUploading)
+                || (state == TorrentState::CheckingDownloading)
+                || (state == TorrentState::CheckingResumeData);
+    case Moving:
+        return torrent->isMoving();
     case Errored:
         return torrent->isErrored();
-    default: // All
-        return true;
+    default:
+        Q_UNREACHABLE();
+        break;
     }
+
+    return false;
 }
 
-bool TorrentFilter::matchHash(BitTorrent::TorrentHandle *const torrent) const
+bool TorrentFilter::matchHash(const Torrent *const torrent) const
 {
-    if (m_hashSet == AnyHash) return true;
-    else return m_hashSet.contains(torrent->hash());
+    if (!m_idSet)
+        return true;
+
+    return m_idSet->contains(torrent->id());
 }
 
-bool TorrentFilter::matchCategory(BitTorrent::TorrentHandle *const torrent) const
+bool TorrentFilter::matchCategory(const Torrent *const torrent) const
 {
-    if (m_category.isNull()) return true;
-    else return (torrent->belongsToCategory(m_category));
+    if (!m_category)
+        return true;
+
+    return (torrent->belongsToCategory(*m_category));
 }
 
-bool TorrentFilter::matchTag(BitTorrent::TorrentHandle *const torrent) const
+bool TorrentFilter::matchTag(const Torrent *const torrent) const
 {
+    if (!m_tag)
+        return true;
+
     // Empty tag is a special value to indicate we're filtering for untagged torrents.
-    if (m_tag.isNull()) return true;
-    else if (m_tag.isEmpty()) return torrent->tags().isEmpty();
-    else return (torrent->hasTag(m_tag));
+    if (m_tag->isEmpty())
+        return torrent->tags().isEmpty();
+
+    return torrent->hasTag(*m_tag);
+}
+
+bool TorrentFilter::matchPrivate(const Torrent *const torrent) const
+{
+    if (!m_private)
+        return true;
+
+    return m_private == torrent->isPrivate();
+}
+
+bool TorrentFilter::matchTracker(const Torrent *torrent) const
+{
+    if (!m_trackerHost)
+    {
+        if (!m_announceStatus)
+            return true;
+
+        const TorrentAnnounceStatus announceStatus = torrent->announceStatus();
+        const TorrentAnnounceStatus &testAnnounceStatus = *m_announceStatus;
+        if (!testAnnounceStatus)
+            return !announceStatus;
+
+        return announceStatus.testAnyFlags(testAnnounceStatus);
+    }
+
+    // Trackerless torrent
+    if (m_trackerHost->isEmpty())
+        return torrent->trackers().isEmpty() && !m_announceStatus;
+
+    return std::ranges::any_of(asConst(torrent->trackers())
+            , [trackerHost = m_trackerHost, announceStatus = m_announceStatus](const TrackerEntryStatus &trackerEntryStatus)
+    {
+        if (getTrackerHost(trackerEntryStatus.url) != trackerHost)
+            return false;
+
+        if (!announceStatus)
+            return true;
+
+        switch (trackerEntryStatus.state)
+        {
+        case TrackerEndpointState::Working:
+            {
+                const bool hasWarningMessage = std::ranges::any_of(trackerEntryStatus.endpoints
+                        , [](const TrackerEndpointStatus &endpointEntry)
+                {
+                    return !endpointEntry.message.isEmpty() && (endpointEntry.state == TrackerEndpointState::Working);
+                });
+                return hasWarningMessage ? announceStatus->testFlag(TorrentAnnounceStatusFlag::HasWarning) : !*announceStatus;
+            }
+
+        case TrackerEndpointState::NotWorking:
+        case TrackerEndpointState::Unreachable:
+            return announceStatus->testFlag(TorrentAnnounceStatusFlag::HasOtherError);
+
+        case TrackerEndpointState::TrackerError:
+            return announceStatus->testFlag(TorrentAnnounceStatusFlag::HasTrackerError);
+
+        case TrackerEndpointState::NotContacted:
+            return false;
+        };
+
+        return false;
+    });
 }

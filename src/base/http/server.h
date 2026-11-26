@@ -28,53 +28,40 @@
  */
 
 
-#ifndef HTTP_SERVER_H
-#define HTTP_SERVER_H
+#pragma once
 
+#include <QSet>
+#include <QSslConfiguration>
 #include <QTcpServer>
-
-#ifndef QT_NO_OPENSSL
-#include <QSslCertificate>
-#include <QSslCipher>
-#include <QSslKey>
-#endif
 
 namespace Http
 {
     class IRequestHandler;
     class Connection;
 
-    class Server : public QTcpServer
+    class Server final : public QTcpServer
     {
         Q_OBJECT
-        Q_DISABLE_COPY(Server)
+        Q_DISABLE_COPY_MOVE(Server)
 
     public:
-        Server(IRequestHandler *requestHandler, QObject *parent = nullptr);
-        ~Server();
+        explicit Server(IRequestHandler *requestHandler, QObject *parent = nullptr);
 
-#ifndef QT_NO_OPENSSL
-        bool setupHttps(const QByteArray &certificates, const QByteArray &key);
+        bool setupHttps(const QByteArray &certificates, const QByteArray &privateKey);
         void disableHttps();
-#endif
+        bool isHttps() const;
 
     private slots:
         void dropTimedOutConnection();
 
     private:
-        void incomingConnection(qintptr socketDescriptor);
+        void incomingConnection(qintptr socketDescriptor) override;
+        void removeConnection(Connection *connection);
 
-        IRequestHandler *m_requestHandler;
-        QList<Connection *> m_connections;  // for tracking persistent connections
+        IRequestHandler *m_requestHandler = nullptr;
+        QSet<Connection *> m_connections;  // for tracking persistent connections
 
-#ifndef QT_NO_OPENSSL
-        QList<QSslCipher> safeCipherList() const;
-
-        bool m_https;
-        QList<QSslCertificate> m_certificates;
-        QSslKey m_key;
-#endif
+        bool m_https = false;
+        QSslConfiguration m_sslConfig;
     };
 }
-
-#endif // HTTP_SERVER_H

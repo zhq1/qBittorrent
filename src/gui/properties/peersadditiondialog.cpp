@@ -31,6 +31,8 @@
 #include <QHostAddress>
 #include <QMessageBox>
 
+#include "base/bittorrent/peeraddress.h"
+#include "base/global.h"
 #include "ui_peersadditiondialog.h"
 
 PeersAdditionDialog::PeersAdditionDialog(QWidget *parent)
@@ -38,7 +40,9 @@ PeersAdditionDialog::PeersAdditionDialog(QWidget *parent)
     , m_ui(new Ui::PeersAdditionDialog())
 {
     m_ui->setupUi(this);
+
     connect(m_ui->buttonBox, &QDialogButtonBox::accepted, this, &PeersAdditionDialog::validateInput);
+    connect(m_ui->buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
 }
 
 PeersAdditionDialog::~PeersAdditionDialog()
@@ -55,18 +59,22 @@ QList<BitTorrent::PeerAddress> PeersAdditionDialog::askForPeers(QWidget *parent)
 
 void PeersAdditionDialog::validateInput()
 {
-    if (m_ui->textEditPeers->toPlainText().trimmed().isEmpty()) {
+    if (m_ui->textEditPeers->toPlainText().trimmed().isEmpty())
+    {
         QMessageBox::warning(this, tr("No peer entered"),
                     tr("Please type at least one peer."),
                     QMessageBox::Ok);
         return;
     }
-    foreach (const QString &peer, m_ui->textEditPeers->toPlainText().trimmed().split('\n')) {
-        BitTorrent::PeerAddress addr = parsePeer(peer);
-        if (!addr.ip.isNull()) {
+    for (const QString &peer : asConst(m_ui->textEditPeers->toPlainText().trimmed().split(u'\n')))
+    {
+        const BitTorrent::PeerAddress addr = BitTorrent::PeerAddress::parse(peer);
+        if (!addr.ip.isNull())
+        {
             m_peersList.append(addr);
         }
-        else {
+        else
+        {
             QMessageBox::warning(this, tr("Invalid peer"),
                     tr("The peer '%1' is invalid.").arg(peer),
                     QMessageBox::Ok);
@@ -75,30 +83,4 @@ void PeersAdditionDialog::validateInput()
         }
     }
     accept();
-}
-
-BitTorrent::PeerAddress PeersAdditionDialog::parsePeer(QString peer)
-{
-    BitTorrent::PeerAddress addr;
-    QStringList ipPort;
-
-    if ((peer[0] == '[') && (peer.indexOf("]:") != -1)) // IPv6
-        ipPort = peer.remove(QChar('[')).split("]:");
-    else if (peer.indexOf(':') != -1) // IPv4
-        ipPort = peer.split(':');
-    else
-        return addr;
-
-    QHostAddress ip(ipPort[0]);
-    if (ip.isNull())
-        return addr;
-
-    bool ok;
-    int port = ipPort[1].toInt(&ok);
-    if (!ok || (port < 1) || (port > 65535))
-        return addr;
-
-    addr.ip = ip;
-    addr.port = port;
-    return addr;
 }

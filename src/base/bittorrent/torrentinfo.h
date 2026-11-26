@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2015-2024  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -26,95 +26,77 @@
  * exception statement from your version.
  */
 
-#ifndef BITTORRENT_TORRENTINFO_H
-#define BITTORRENT_TORRENTINFO_H
+#pragma once
 
 #include <libtorrent/torrent_info.hpp>
-#include <libtorrent/version.hpp>
 
+#include <QtContainerFwd>
 #include <QCoreApplication>
 #include <QList>
-#include <QtGlobal>
-#include <QVector>
 
 #include "base/indexrange.h"
+#include "base/pathfwd.h"
 
 class QByteArray;
 class QDateTime;
 class QString;
-class QStringList;
 class QUrl;
 
 namespace BitTorrent
 {
     class InfoHash;
-    class TrackerEntry;
+    struct TrackerEntry;
 
     class TorrentInfo
     {
-        Q_DECLARE_TR_FUNCTIONS(TorrentInfo)
-
     public:
-#if LIBTORRENT_VERSION_NUM < 10100
-        typedef boost::intrusive_ptr<const libtorrent::torrent_info> NativeConstPtr;
-        typedef boost::intrusive_ptr<libtorrent::torrent_info> NativePtr;
-#else
-        typedef boost::shared_ptr<const libtorrent::torrent_info> NativeConstPtr;
-        typedef boost::shared_ptr<libtorrent::torrent_info> NativePtr;
-#endif
+        TorrentInfo() = default;
+        TorrentInfo(const TorrentInfo &other) = default;
 
-        explicit TorrentInfo(NativeConstPtr nativeInfo = NativeConstPtr());
-        TorrentInfo(const TorrentInfo &other);
-
-        static TorrentInfo load(const QByteArray &data, QString *error = nullptr) noexcept;
-        static TorrentInfo loadFromFile(const QString &path, QString *error = nullptr) noexcept;
+        explicit TorrentInfo(const lt::torrent_info &nativeInfo);
 
         TorrentInfo &operator=(const TorrentInfo &other);
 
         bool isValid() const;
-        InfoHash hash() const;
+        InfoHash infoHash() const;
         QString name() const;
-        QDateTime creationDate() const;
-        QString creator() const;
-        QString comment() const;
         bool isPrivate() const;
         qlonglong totalSize() const;
         int filesCount() const;
         int pieceLength() const;
         int pieceLength(int index) const;
         int piecesCount() const;
-        QString filePath(int index) const;
-        QStringList filePaths() const;
-        QString fileName(int index) const;
-        QString origFilePath(int index) const;
+        Path filePath(int index) const;
+        PathList filePaths() const;
         qlonglong fileSize(int index) const;
         qlonglong fileOffset(int index) const;
-        QList<TrackerEntry> trackers() const;
-        QList<QUrl> urlSeeds() const;
-        QByteArray metadata() const;
-        QStringList filesForPiece(int pieceIndex) const;
-        QVector<int> fileIndicesForPiece(int pieceIndex) const;
-        QVector<QByteArray> pieceHashes() const;
+        PathList filesForPiece(int pieceIndex) const;
+        QList<int> fileIndicesForPiece(int pieceIndex) const;
+        QList<QByteArray> pieceHashes() const;
 
         using PieceRange = IndexRange<int>;
         // returns pair of the first and the last pieces into which
         // the given file extends (maybe partially).
-        PieceRange filePieces(const QString &file) const;
+        PieceRange filePieces(const Path &filePath) const;
         PieceRange filePieces(int fileIndex) const;
 
-        void renameFile(uint index, const QString &newPath);
+        QByteArray rawData() const;
 
-        QString rootFolder() const;
-        bool hasRootFolder() const;
-        void stripRootFolder();
+        bool matchesInfoHash(const InfoHash &otherInfoHash) const;
 
-        NativePtr nativeInfo() const;
+        std::shared_ptr<lt::torrent_info> nativeInfo() const;
+        QList<lt::file_index_t> nativeIndexes() const;
 
     private:
         // returns file index or -1 if fileName is not found
-        int fileIndex(const QString &fileName) const;
-        NativePtr m_nativeInfo;
+        int fileIndex(const Path &filePath) const;
+
+        std::shared_ptr<const lt::torrent_info> m_nativeInfo;
+
+        // internal indexes of files (payload only, excluding any .pad files)
+        // by which they are addressed in libtorrent
+        QList<lt::file_index_t> m_nativeIndexes;
     };
 }
 
-#endif // BITTORRENT_TORRENTINFO_H
+Q_DECLARE_METATYPE(BitTorrent::TorrentInfo)

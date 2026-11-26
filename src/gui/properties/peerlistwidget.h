@@ -26,73 +26,86 @@
  * exception statement from your version.
  */
 
-#ifndef PEERLISTWIDGET_H
-#define PEERLISTWIDGET_H
+#pragma once
 
 #include <QHash>
-#include <QPointer>
 #include <QSet>
-#include <QShortcut>
 #include <QTreeView>
 
-namespace Net
-{
-    class ReverseResolution;
-}
-
-class PeerListDelegate;
-class PeerListSortModel;
-class PropertiesWidget;
-
-class QSortFilterProxyModel;
+class QHostAddress;
 class QStandardItem;
 class QStandardItemModel;
 
+class PeerListSortModel;
+class PropertiesWidget;
+
+struct PeerEndpoint;
+
 namespace BitTorrent
 {
-    class TorrentHandle;
+    class Torrent;
     class PeerInfo;
-    struct PeerAddress;
 }
 
-class PeerListWidget : public QTreeView
+
+class PeerListWidget final : public QTreeView
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(PeerListWidget)
 
 public:
-    explicit PeerListWidget(PropertiesWidget *parent);
-    ~PeerListWidget();
+    enum PeerListColumns
+    {
+        COUNTRY,
+        IP,
+        PORT,
+        CONNECTION,
+        FLAGS,
+        CLIENT,
+        PEERID_CLIENT,
+        PROGRESS,
+        DOWN_SPEED,
+        UP_SPEED,
+        TOT_DOWN,
+        TOT_UP,
+        RELEVANCE,
+        DOWNLOADING_PIECE,
+        CONTRIBUTION,
+        IP_HIDDEN,
 
-    void loadPeers(BitTorrent::TorrentHandle *const torrent, bool forceHostnameResolution = false);
-    QStandardItem *addPeer(const QString &ip, BitTorrent::TorrentHandle *const torrent, const BitTorrent::PeerInfo &peer);
-    void updatePeer(const QString &ip, BitTorrent::TorrentHandle *const torrent, const BitTorrent::PeerInfo &peer);
+        COL_COUNT
+    };
+
+    explicit PeerListWidget(PropertiesWidget *parent);
+    ~PeerListWidget() override;
+
+    void loadPeers(const BitTorrent::Torrent *torrent);
     void updatePeerHostNameResolutionState();
     void updatePeerCountryResolutionState();
     void clear();
 
 private slots:
-    void loadSettings();
+    bool loadSettings();
     void saveSettings() const;
-    void displayToggleColumnsMenu(const QPoint &);
-    void showPeerListMenu(const QPoint &);
+    void displayColumnHeaderMenu();
+    void showPeerListMenu();
     void banSelectedPeers();
     void copySelectedPeers();
     void handleSortColumnChanged(int col);
-    void handleResolved(const QString &ip, const QString &hostname);
+    void handleResolved(const QHostAddress &ip, const QString &hostname) const;
 
 private:
+    void updatePeer(int row, const BitTorrent::Torrent *torrent, const BitTorrent::PeerInfo &peer, bool hideZeroValues);
+    int visibleColumnsCount() const;
+
     void wheelEvent(QWheelEvent *event) override;
 
-    QStandardItemModel *m_listModel;
-    PeerListDelegate *m_listDelegate;
-    PeerListSortModel *m_proxyModel;
-    QHash<QString, QStandardItem *> m_peerItems;
-    QHash<QString, BitTorrent::PeerAddress> m_peerAddresses;
-    QSet<QString> m_missingFlags;
-    QPointer<Net::ReverseResolution> m_resolver;
-    PropertiesWidget *m_properties;
-    bool m_resolveCountries;
-    QShortcut *m_copyHotkey;
+    QStandardItemModel *m_listModel = nullptr;
+    PeerListSortModel *m_proxyModel = nullptr;
+    PropertiesWidget *m_properties = nullptr;
+    QHash<PeerEndpoint, QStandardItem *> m_peerItems;
+    QList<QStandardItem *> m_I2PPeerItems;
+    QHash<QHostAddress, QSet<QStandardItem *>> m_itemsByIP;  // must be kept in sync with `m_peerItems`
+    bool m_resolveCountries = false;
+    bool m_resolveHostNames = false;
 };
-
-#endif // PEERLISTWIDGET_H

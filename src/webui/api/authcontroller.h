@@ -28,32 +28,24 @@
 
 #pragma once
 
-#include <QHash>
-#include <QString>
-
 #include "apicontroller.h"
+
+class QString;
+
+struct ISessionManager;
 
 class AuthController : public APIController
 {
     Q_OBJECT
-    Q_DISABLE_COPY(AuthController)
+    Q_DISABLE_COPY_MOVE(AuthController)
 
 public:
-    using APIController::APIController;
+    explicit AuthController(ISessionManager *sessionManager, IApplication *app, QObject *parent = nullptr);
 
 private slots:
     void loginAction();
     void logoutAction();
 
 private:
-    bool isBanned() const;
-    int failedAttemptsCount() const;
-    void increaseFailedAttempts();
-
-    struct FailedLogin
-    {
-        int failedAttemptsCount = 0;
-        qint64 bannedAt = 0;
-    };
-    mutable QHash<QString, FailedLogin> m_clientFailedLogins;
+    ISessionManager *m_sessionManager = nullptr;
 };

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Bittorrent Client using Qt and libtorrent.
  * Copyright (C) 2015  Mike Tzou
  *
@@ -26,68 +26,79 @@
  * exception statement from your version.
  */
 
-// This file must be encoded in "UTF-8 with BOM"
-#ifdef _MSC_VER
-#pragma execution_character_set("utf-8")
-#endif
+#pragma once
+
+#include <QString>
+
+using namespace Qt::Literals::StringLiterals;
 
 // Because of the poor handling of UTF-8 characters in MSVC (emits warning C4819),
 // we put all problematic UTF-8 chars/strings in this file.
 // See issue #3059 for more details (https://github.com/qbittorrent/qBittorrent/issues/3059).
-const char C_INFINITY[] = "∞";
-const char C_NON_BREAKING_SPACE[] = " ";
-const char C_UP[] = "▲";
-const char C_DOWN[] = "▼";
-const char C_COPYRIGHT[] = "©";
-const char C_THIN_SPACE[] = " ";
-const char C_UTP[] = "μTP";
-const char C_LOCALE_ENGLISH[] = "English";
-const char C_LOCALE_ENGLISH_AUSTRALIA[] = "English(Australia)";
-const char C_LOCALE_ENGLISH_UNITEDKINGDOM[] = "English(United Kingdom)";
-const char C_LOCALE_ESPERANTO[] = "Esperanto";
-const char C_LOCALE_FRENCH[] = "Français";
-const char C_LOCALE_GERMAN[] = "Deutsch";
-const char C_LOCALE_HUNGARIAN[] = "Magyar";
-const char C_LOCALE_ICELANDIC[] = "Íslenska";
-const char C_LOCALE_INDONESIAN[] = "Bahasa Indonesia";
-const char C_LOCALE_ITALIAN[] = "Italiano";
-const char C_LOCALE_DUTCH[] = "Nederlands";
-const char C_LOCALE_SPANISH[] = "Español";
-const char C_LOCALE_CATALAN[] = "Català";
-const char C_LOCALE_GALICIAN[] = "Galego";
-const char C_LOCALE_OCCITAN[] = "lenga d'òc";
-const char C_LOCALE_PORTUGUESE[] = "Português";
-const char C_LOCALE_PORTUGUESE_BRAZIL[] = "Português brasileiro";
-const char C_LOCALE_POLISH[] = "Polski";
-const char C_LOCALE_LATVIAN[] = "latviešu valoda";
-const char C_LOCALE_LITHUANIAN[] = "Lietuvių";
-const char C_LOCALE_MALAY[] = "بهاس ملايو";
-const char C_LOCALE_CZECH[] = "Čeština";
-const char C_LOCALE_SLOVAK[] = "Slovenčina";
-const char C_LOCALE_SLOVENIAN[] = "Slovenščina";
-const char C_LOCALE_SERBIAN[] = "Српски";
-const char C_LOCALE_CROATIAN[] = "Hrvatski";
-const char C_LOCALE_ARMENIAN[] = "Հայերեն";
-const char C_LOCALE_ROMANIAN[] = "Română";
-const char C_LOCALE_TURKISH[] = "Türkçe";
-const char C_LOCALE_GREEK[] = "Ελληνικά";
-const char C_LOCALE_SWEDISH[] = "Svenska";
-const char C_LOCALE_FINNISH[] = "Suomi";
-const char C_LOCALE_NORWEGIAN[] = "Norsk";
-const char C_LOCALE_DANISH[] = "Dansk";
-const char C_LOCALE_BULGARIAN[] = "Български";
-const char C_LOCALE_UKRAINIAN[] = "Українська";
-const char C_LOCALE_UZBEK[] = "أۇزبېك‎";
-const char C_LOCALE_RUSSIAN[] = "Русский";
-const char C_LOCALE_JAPANESE[] = "日本語";
-const char C_LOCALE_HEBREW[] = "עברית";
-const char C_LOCALE_HINDI[] = "हिन्दी, हिंदी";
-const char C_LOCALE_ARABIC[] = "عربي";
-const char C_LOCALE_GEORGIAN[] = "ქართული";
-const char C_LOCALE_BYELORUSSIAN[] = "Беларуская";
-const char C_LOCALE_BASQUE[] = "Euskara";
-const char C_LOCALE_VIETNAMESE[] = "tiếng Việt";
-const char C_LOCALE_CHINESE_TRADITIONAL_TW[] = "正體中文";
-const char C_LOCALE_CHINESE_TRADITIONAL_HK[] = "香港正體字";
-const char C_LOCALE_CHINESE_SIMPLIFIED[] = "简体中文";
-const char C_LOCALE_KOREAN[] = "한글";
+
+inline const QString C_COPYRIGHT = u"©"_s;
+inline const QString C_INEQUALITY = u"≠"_s;
+inline const QString C_INFINITY = u"∞"_s;
+inline const QString C_UTP = u"μTP"_s;
+
+inline const QString C_LOCALE_ALBANIAN = u"Shqip"_s;
+inline const QString C_LOCALE_ARABIC = u"عربي"_s;
+inline const QString C_LOCALE_ARMENIAN = u"Հայերեն"_s;
+inline const QString C_LOCALE_AZERBAIJANI = u"Azərbaycan dili"_s;
+inline const QString C_LOCALE_BASQUE = u"Euskara"_s;
+inline const QString C_LOCALE_BOSNIAN = u"Bosanski"_s;
+inline const QString C_LOCALE_BULGARIAN = u"Български"_s;
+inline const QString C_LOCALE_BYELORUSSIAN = u"Беларуская"_s;
+inline const QString C_LOCALE_CATALAN = u"Català"_s;
+inline const QString C_LOCALE_CHINESE_SIMPLIFIED = u"简体中文"_s;
+inline const QString C_LOCALE_CHINESE_TRADITIONAL_HK = u"香港正體字"_s;
+inline const QString C_LOCALE_CHINESE_TRADITIONAL_TW = u"正體中文"_s;
+inline const QString C_LOCALE_CROATIAN = u"Hrvatski"_s;
+inline const QString C_LOCALE_CZECH = u"Čeština"_s;
+inline const QString C_LOCALE_DANISH = u"Dansk"_s;
+inline const QString C_LOCALE_DUTCH = u"Nederlands"_s;
+inline const QString C_LOCALE_ENGLISH = u"English"_s;
+inline const QString C_LOCALE_ENGLISH_AUSTRALIA = u"English (Australia)"_s;
+inline const QString C_LOCALE_ENGLISH_UNITEDKINGDOM = u"English (United Kingdom)"_s;
+inline const QString C_LOCALE_ESPERANTO = u"Esperanto"_s;
+inline const QString C_LOCALE_ESTONIAN = u"Eesti, eesti keel"_s;
+inline const QString C_LOCALE_FINNISH = u"Suomi"_s;
+inline const QString C_LOCALE_FRENCH = u"Français"_s;
+inline const QString C_LOCALE_GALICIAN = u"Galego"_s;
+inline const QString C_LOCALE_GEORGIAN = u"ქართული"_s;
+inline const QString C_LOCALE_GERMAN = u"Deutsch"_s;
+inline const QString C_LOCALE_GREEK = u"Ελληνικά"_s;
+inline const QString C_LOCALE_HEBREW = u"עברית"_s;
+inline const QString C_LOCALE_HINDI = u"हिन्दी, हिंदी"_s;
+inline const QString C_LOCALE_HUNGARIAN = u"Magyar"_s;
+inline const QString C_LOCALE_ICELANDIC = u"Íslenska"_s;
+inline const QString C_LOCALE_INDONESIAN = u"Bahasa Indonesia"_s;
+inline const QString C_LOCALE_ITALIAN = u"Italiano"_s;
+inline const QString C_LOCALE_JAPANESE = u"日本語"_s;
+inline const QString C_LOCALE_KAZAKH = u"Қазақша"_s;
+inline const QString C_LOCALE_KOREAN = u"한국어"_s;
+inline const QString C_LOCALE_LATGALIAN = u"Latgalīšu volūda"_s;
+inline const QString C_LOCALE_LATVIAN = u"Latviešu valoda"_s;
+inline const QString C_LOCALE_LITHUANIAN = u"Lietuvių"_s;
+inline const QString C_LOCALE_MALAY = u"بهاس ملايو"_s;
+inline const QString C_LOCALE_MONGOLIAN = u"Монгол хэл"_s;
+inline const QString C_LOCALE_NEPALI = u"नेपाली भाषा"_s;
+inline const QString C_LOCALE_NORWEGIAN = u"Norsk"_s;
+inline const QString C_LOCALE_OCCITAN = u"lenga d'òc"_s;
+inline const QString C_LOCALE_PERSIAN = u"فارسی"_s;
+inline const QString C_LOCALE_POLISH = u"Polski"_s;
+inline const QString C_LOCALE_PORTUGUESE = u"Português"_s;
+inline const QString C_LOCALE_PORTUGUESE_BRAZIL = u"Português brasileiro"_s;
+inline const QString C_LOCALE_ROMANIAN = u"Română"_s;
+inline const QString C_LOCALE_RUSSIAN = u"Русский"_s;
+inline const QString C_LOCALE_SERBIAN = u"Српски"_s;
+inline const QString C_LOCALE_SERBIAN_LATIN = u"Српски (Latin)"_s;
+inline const QString C_LOCALE_SLOVAK = u"Slovenčina"_s;
+inline const QString C_LOCALE_SLOVENIAN = u"Slovenščina"_s;
+inline const QString C_LOCALE_SPANISH = u"Español"_s;
+inline const QString C_LOCALE_SWEDISH = u"Svenska"_s;
+inline const QString C_LOCALE_THAI = u"ไทย"_s;
+inline const QString C_LOCALE_TURKISH = u"Türkçe"_s;
+inline const QString C_LOCALE_UKRAINIAN = u"Українська"_s;
+inline const QString C_LOCALE_UZBEK = u"أۇزبېك"_s;
+inline const QString C_LOCALE_VIETNAMESE = u"Tiếng Việt"_s;

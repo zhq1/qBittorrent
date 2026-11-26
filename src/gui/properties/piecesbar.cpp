@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2024-2025  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2016  Eugene Shalygin
  * Copyright (C) 2006  Christophe Dumez
  *
@@ -33,11 +34,15 @@
 #include <QDebug>
 #include <QHelpEvent>
 #include <QPainter>
-#include <QTextStream>
+#include <QPainterPath>
 #include <QToolTip>
 
-#include "base/bittorrent/torrenthandle.h"
+#include "base/bittorrent/torrent.h"
+#include "base/bittorrent/torrentinfo.h"
+#include "base/indexrange.h"
+#include "base/path.h"
 #include "base/utils/misc.h"
+#include "gui/uithememanager.h"
 
 namespace
 {
@@ -51,11 +56,11 @@ namespace
     public:
         PieceIndexToImagePos(const BitTorrent::TorrentInfo &torrentInfo, const QImage &image)
             : m_bytesPerPixel {((image.width() > 0) && (torrentInfo.totalSize() >= image.width()))
-                ? torrentInfo.totalSize() / image.width() : -1}
+                               ? torrentInfo.totalSize() / image.width() : -1}
             , m_torrentInfo {torrentInfo}
         {
             if ((m_bytesPerPixel > 0) && (m_bytesPerPixel < 10))
-                qDebug() << "PieceIndexToImagePos: torrent size is too small for correct computaions."
+                qDebug() << "PieceIndexToImagePos: torrent size is too small for correct computations."
                          << "Torrent size =" << torrentInfo.totalSize() << "Image width = " << image.width();
         }
 
@@ -84,41 +89,40 @@ namespace
     class DetailedTooltipRenderer
     {
     public:
-        DetailedTooltipRenderer(QTextStream &stream, const QString &header)
-            : m_stream(stream)
+        DetailedTooltipRenderer(QString &string, const QString &header)
+            : m_string(string)
         {
-            m_stream << header
-                     << R"(<table style="width:100%; padding: 3px; vertical-align: middle;">)";
+            m_string += header
+                + uR"(<table style="width:100%; padding: 3px; vertical-align: middle;">)";
         }
 
         ~DetailedTooltipRenderer()
         {
-            m_stream << "</table>";
+            m_string += u"</table>";
         }
 
-        void operator()(const QString &size, const QString &path)
+        void operator()(const QString &size, const Path &path)
         {
-            m_stream << R"(<tr><td style="white-space:nowrap">)" << size << "</td><td>" << path << "</td></tr>";
+            m_string += uR"(<tr><td style="white-space:nowrap">)"
+                + size
+                + u"</td><td>"
+                + path.toString()
+                + u"</td></tr>";
         }
 
     private:
-        QTextStream &m_stream;
+        QString &m_string;
     };
 }
 
 PiecesBar::PiecesBar(QWidget *parent)
-    : QWidget {parent}
-    , m_torrent {nullptr}
-    , m_borderColor {palette().color(QPalette::Dark)}
-    , m_bgColor {Qt::white}
-    , m_pieceColor {Qt::blue}
-    , m_hovered {false}
+    : QWidget(parent)
 {
-    updatePieceColors();
     setMouseTracking(true);
+    updateColorsImpl();
 }
 
-void PiecesBar::setTorrent(BitTorrent::TorrentHandle *torrent)
+void PiecesBar::setTorrent(const BitTorrent::Torrent *torrent)
 {
     m_torrent = torrent;
     if (!m_torrent)
@@ -131,28 +135,25 @@ void PiecesBar::clear()
     update();
 }
 
-void PiecesBar::setColors(const QColor &background, const QColor &border, const QColor &complete)
-{
-    m_bgColor = background;
-    m_borderColor = border;
-    m_pieceColor = complete;
-
-    updatePieceColors();
-    requestImageUpdate();
-}
-
 bool PiecesBar::event(QEvent *e)
 {
-    if (e->type() == QEvent::ToolTip) {
+    const QEvent::Type eventType = e->type();
+    if (eventType == QEvent::ToolTip)
+    {
         showToolTip(static_cast<QHelpEvent *>(e));
         return true;
     }
-    else {
-        return base::event(e);
+
+    if (eventType == QEvent::PaletteChange)
+    {
+        updateColors();
+        redraw();
     }
+
+    return base::event(e);
 }
 
-void PiecesBar::enterEvent(QEvent *e)
+void PiecesBar::enterEvent(QEnterEvent *e)
 {
     m_hovered = true;
     base::enterEvent(e);
@@ -161,8 +162,8 @@ void PiecesBar::enterEvent(QEvent *e)
 void PiecesBar::leaveEvent(QEvent *e)
 {
     m_hovered = false;
-    m_highlitedRegion = QRect();
-    requestImageUpdate();
+    m_highlightedRegion = {};
+    redraw();
     base::leaveEvent(e);
 }
 
@@ -178,51 +179,73 @@ void PiecesBar::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     QRect imageRect(borderWidth, borderWidth, width() - 2 * borderWidth, height() - 2 * borderWidth);
-    if (m_image.isNull()) {
-        painter.setBrush(Qt::white);
+    if (m_image.isNull())
+    {
+        painter.setBrush(backgroundColor());
         painter.drawRect(imageRect);
     }
-    else {
+    else
+    {
         if (m_image.width() != imageRect.width())
-            updateImage(m_image);
+        {
+            if (const QImage image = renderImage(); !image.isNull())
+                m_image = image;
+        }
         painter.drawImage(imageRect, m_image);
     }
 
-    if (!m_highlitedRegion.isNull()) {
-        QColor highlightColor {this->palette().color(QPalette::Active, QPalette::Highlight)};
-        highlightColor.setAlphaF(0.35);
-        QRect targetHighlightRect {m_highlitedRegion.adjusted(borderWidth, borderWidth, borderWidth, height() - 2 * borderWidth)};
-        painter.fillRect(targetHighlightRect, highlightColor);
+    if (!m_highlightedRegion.isNull())
+    {
+        QRect targetHighlightRect {m_highlightedRegion.adjusted(borderWidth, borderWidth, borderWidth, height() - 2 * borderWidth)};
+        painter.fillRect(targetHighlightRect, highlightedPieceColor());
     }
 
     QPainterPath border;
     border.addRect(0, 0, width(), height());
-    painter.setPen(m_borderColor);
+    painter.setPen(borderColor());
     painter.drawPath(border);
 }
 
-void PiecesBar::requestImageUpdate()
+void PiecesBar::redraw()
 {
-    if (updateImage(m_image))
+    if (const QImage image = renderImage(); !image.isNull())
+    {
+        m_image = image;
         update();
+    }
 }
 
 QColor PiecesBar::backgroundColor() const
 {
-    return m_bgColor;
+    const QColor color = UIThemeManager::instance()->getColor(u"PiecesBar.MissingPiece"_s);
+    return color.isValid() ? color : palette().color(QPalette::Active, QPalette::Base);
 }
 
 QColor PiecesBar::borderColor() const
 {
-    return m_borderColor;
+    const QColor color = UIThemeManager::instance()->getColor(u"PiecesBar.Border"_s);
+    return color.isValid() ? color : palette().color(QPalette::Active, QPalette::Dark);
 }
 
 QColor PiecesBar::pieceColor() const
 {
-    return m_pieceColor;
+    const QColor color = UIThemeManager::instance()->getColor(u"PiecesBar.Piece"_s);
+    return color.isValid() ? color : palette().color(QPalette::Active, QPalette::Highlight);
 }
 
-const QVector<QRgb> &PiecesBar::pieceColors() const
+QColor PiecesBar::highlightedPieceColor() const
+{
+    QColor col = palette().color(QPalette::Highlight).darker();
+    col.setAlphaF(0.35);
+    return col;
+}
+
+QColor PiecesBar::colorBoxBorderColor() const
+{
+    return palette().color(QPalette::Active, QPalette::ToolTipText);
+}
+
+const QList<QRgb> &PiecesBar::pieceColors() const
 {
     return m_pieceColors;
 }
@@ -251,49 +274,47 @@ void PiecesBar::showToolTip(const QHelpEvent *e)
         return;
 
     QString toolTipText;
-    QTextStream stream(&toolTipText, QIODevice::WriteOnly);
+
     const bool showDetailedInformation = QApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
-    if (showDetailedInformation && m_torrent->hasMetadata()) {
+    if (showDetailedInformation && m_torrent->hasMetadata())
+    {
+        const BitTorrent::TorrentInfo torrentInfo = m_torrent->info();
         const int imagePos = e->pos().x() - borderWidth;
-        if ((imagePos >=0) && (imagePos < m_image.width())) {
-            stream << "<html><body>";
-            PieceIndexToImagePos transform {m_torrent->info(), m_image};
-            int pieceIndex = transform.pieceIndex(imagePos);
-            QVector<int> files {m_torrent->info().fileIndicesForPiece(pieceIndex)};
+        if ((imagePos >= 0) && (imagePos < m_image.width()))
+        {
+            const PieceIndexToImagePos transform {torrentInfo, m_image};
+            const int pieceIndex = transform.pieceIndex(imagePos);
+            const QList<int> fileIndexes = torrentInfo.fileIndicesForPiece(pieceIndex);
 
             QString tooltipTitle;
-            if (files.count() > 1) {
+            if (fileIndexes.count() > 1)
                 tooltipTitle = tr("Files in this piece:");
-            }
-            else {
-                if (m_torrent->info().fileSize(files.front()) == m_torrent->info().pieceLength(pieceIndex))
-                    tooltipTitle = tr("File in this piece");
-                else
-                    tooltipTitle = tr("File in these pieces");
-            }
+            else if (torrentInfo.fileSize(fileIndexes.front()) == torrentInfo.pieceLength(pieceIndex))
+                tooltipTitle = tr("File in this piece:");
+            else
+                tooltipTitle = tr("File in these pieces:");
 
-            DetailedTooltipRenderer renderer(stream, tooltipTitle);
+            toolTipText.reserve(fileIndexes.size() * 128);
+            toolTipText += u"<html><body>";
 
-            const bool isFileNameCorrectionNeeded = this->isFileNameCorrectionNeeded();
-            for (int f: files) {
-                QString filePath {m_torrent->info().filePath(f)};
-                if (isFileNameCorrectionNeeded)
-                    filePath.replace(QLatin1String("/.unwanted"), QString());
+            DetailedTooltipRenderer renderer {toolTipText, tooltipTitle};
 
-                renderer(Utils::Misc::friendlyUnit(m_torrent->info().fileSize(f)), filePath);
+            for (const int index : fileIndexes)
+            {
+                const Path filePath = m_torrent->filePath(index);
+                renderer(Utils::Misc::friendlyUnit(torrentInfo.fileSize(index)), filePath);
             }
-            stream << "</body></html>";
+            toolTipText += u"</body></html>";
         }
     }
-    else {
-        stream << simpleToolTipText();
+    else
+    {
+        toolTipText += simpleToolTipText();
         if (showDetailedInformation) // metadata are not available at this point
-            stream << '\n' << tr("Wait until metadata become available to see detailed information");
+            toolTipText += u'\n' + tr("Wait until metadata become available to see detailed information");
         else
-            stream << '\n' << tr("Hold Shift key for detailed information");
+            toolTipText += u'\n' + tr("Hold Shift key for detailed information");
     }
-
-    stream.flush();
 
     QToolTip::showText(e->globalPos(), toolTipText, this);
 }
@@ -303,36 +324,41 @@ void PiecesBar::highlightFile(int imagePos)
     if (!m_torrent || !m_torrent->hasMetadata() || (imagePos < 0) || (imagePos >= m_image.width()))
         return;
 
-    PieceIndexToImagePos transform {m_torrent->info(), m_image};
+    const BitTorrent::TorrentInfo torrentInfo = m_torrent->info();
+    PieceIndexToImagePos transform {torrentInfo, m_image};
 
     int pieceIndex = transform.pieceIndex(imagePos);
-    QVector<int> fileIndices {m_torrent->info().fileIndicesForPiece(pieceIndex)};
-    if (fileIndices.count() == 1) {
-        BitTorrent::TorrentInfo::PieceRange filePieces = m_torrent->info().filePieces(fileIndices.first());
+    QList<int> fileIndices {torrentInfo.fileIndicesForPiece(pieceIndex)};
+    if (fileIndices.count() == 1)
+    {
+        BitTorrent::TorrentInfo::PieceRange filePieces = torrentInfo.filePieces(fileIndices.first());
 
         ImageRange imageRange = transform.imagePos(filePieces);
-        QRect newHighlitedRegion {imageRange.first(), 0, imageRange.size(), m_image.height()};
-        if (newHighlitedRegion != m_highlitedRegion) {
-            m_highlitedRegion = newHighlitedRegion;
+        QRect newHighlightedRegion {imageRange.first(), 0, imageRange.size(), m_image.height()};
+        if (newHighlightedRegion != m_highlightedRegion)
+        {
+            m_highlightedRegion = newHighlightedRegion;
             update();
         }
     }
-    else if (!m_highlitedRegion.isEmpty()) {
-        m_highlitedRegion = QRect();
+    else if (!m_highlightedRegion.isEmpty())
+    {
+        m_highlightedRegion = {};
         update();
     }
 }
 
-void PiecesBar::updatePieceColors()
+void PiecesBar::updateColors()
 {
-    m_pieceColors = QVector<QRgb>(256);
-    for (int i = 0; i < 256; ++i) {
-        float ratio = (i / 255.0);
-        m_pieceColors[i] = mixTwoColors(backgroundColor().rgb(), m_pieceColor.rgb(), ratio);
-    }
+    updateColorsImpl();
 }
 
-bool PiecesBar::isFileNameCorrectionNeeded() const
+void PiecesBar::updateColorsImpl()
 {
-    return false;
+    m_pieceColors = QList<QRgb>(256);
+    for (int i = 0; i < 256; ++i)
+    {
+        const float ratio = (i / 255.0);
+        m_pieceColors[i] = mixTwoColors(backgroundColor().rgb(), pieceColor().rgb(), ratio);
+    }
 }

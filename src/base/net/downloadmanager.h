@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2015, 2018  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2024  Jonathan Ketchker
+ * Copyright (C) 2015-2024  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -27,24 +28,45 @@
  * exception statement from your version.
  */
 
-#ifndef NET_DOWNLOADMANAGER_H
-#define NET_DOWNLOADMANAGER_H
+#pragma once
 
+#include <chrono>
+
+#include <QtTypes>
 #include <QHash>
-#include <QNetworkAccessManager>
-#include <QNetworkRequest>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QQueue>
 #include <QSet>
 
-class QNetworkReply;
+#include "base/path.h"
+
+class QNetworkAccessManager;
 class QNetworkCookie;
+class QNetworkReply;
 class QSslError;
+class QStringView;
 class QUrl;
 
 namespace Net
 {
-    class DownloadHandler;
+    struct ServiceID
+    {
+        QString hostName;
+        int port;
+
+        static ServiceID fromURL(const QUrl &url);
+    };
+
+    std::size_t qHash(const ServiceID &serviceID, std::size_t seed = 0);
+    bool operator==(const ServiceID &lhs, const ServiceID &rhs);
+
+    enum class DownloadStatus
+    {
+        Success,
+        RedirectedToMagnet,
+        Failed
+    };
 
     class DownloadRequest
     {
@@ -64,38 +86,70 @@ namespace Net
         bool saveToFile() const;
         DownloadRequest &saveToFile(bool value);
 
-        bool handleRedirectToMagnet() const;
-        DownloadRequest &handleRedirectToMagnet(bool value);
+        // if saveToFile is set, the file is saved in destFileName
+        // (deprecated) if destFileName is not provided, the file will be saved
+        // in a temporary file, the name of file is set in DownloadResult::filePath
+        Path destFileName() const;
+        DownloadRequest &destFileName(const Path &value);
+
+        // when disabled, a redirection that downgrades HTTPS to a non-HTTPS scheme
+        // makes the request fail instead of being followed, matching the policy
+        // Qt applies by default (QNetworkRequest::NoLessSafeRedirectPolicy) but
+        // that we opt out of by handling redirections manually
+        bool allowInsecureRedirect() const;
+        DownloadRequest &allowInsecureRedirect(bool value);
 
     private:
         QString m_url;
         QString m_userAgent;
         qint64 m_limit = 0;
         bool m_saveToFile = false;
-        bool m_handleRedirectToMagnet = false;
+        Path m_destFileName;
+        bool m_allowInsecureRedirect = false;
     };
 
-    struct ServiceID
+    struct DownloadResult
     {
-        QString hostName;
-        int port;
-
-        static ServiceID fromURL(const QUrl &url);
+        QString url;
+        DownloadStatus status = DownloadStatus::Failed;
+        QString errorString;
+        QByteArray data;
+        Path filePath;
+        QString magnetURI;
     };
 
-    class DownloadManager : public QObject
+    class DownloadHandler : public QObject
     {
         Q_OBJECT
-        Q_DISABLE_COPY(DownloadManager)
+        Q_DISABLE_COPY_MOVE(DownloadHandler)
+
+    public:
+        using QObject::QObject;
+
+        virtual void cancel() = 0;
+
+    signals:
+        void finished(const DownloadResult &result);
+    };
+
+    class DownloadHandlerImpl;
+
+    class DownloadManager final : public QObject
+    {
+        Q_OBJECT
+        Q_DISABLE_COPY_MOVE(DownloadManager)
 
     public:
         static void initInstance();
         static void freeInstance();
         static DownloadManager *instance();
 
-        DownloadHandler *download(const DownloadRequest &downloadRequest);
+        DownloadHandler *download(const DownloadRequest &downloadRequest, bool useProxy);
 
-        void registerSequentialService(const ServiceID &serviceID);
+        template <typename Context, typename Func>
+        void download(const DownloadRequest &downloadRequest, bool useProxy, Context context, Func &&slot);
+
+        void registerSequentialService(const ServiceID &serviceID, std::chrono::seconds delay = std::chrono::seconds(0));
 
         QList<QNetworkCookie> cookiesForUrl(const QUrl &url) const;
         bool setCookiesFromUrl(const QList<QNetworkCookie> &cookieList, const QUrl &url);
@@ -103,27 +157,32 @@ namespace Net
         void setAllCookies(const QList<QNetworkCookie> &cookieList);
         bool deleteCookie(const QNetworkCookie &cookie);
 
-    private slots:
-    #ifndef QT_NO_OPENSSL
-        void ignoreSslErrors(QNetworkReply *, const QList<QSslError> &);
-    #endif
+        static bool hasSupportedScheme(QStringView url);
 
     private:
+        class NetworkCookieJar;
+
         explicit DownloadManager(QObject *parent = nullptr);
 
         void applyProxySettings();
-        void handleReplyFinished(QNetworkReply *reply);
+        void processWaitingJobs(const ServiceID &serviceID);
+        void processRequest(DownloadHandlerImpl *downloadHandler);
 
         static DownloadManager *m_instance;
-        QNetworkAccessManager m_networkManager;
+        NetworkCookieJar *m_networkCookieJar = nullptr;
+        QNetworkAccessManager *m_networkManager = nullptr;
+        QNetworkProxy m_proxy;
 
-        QSet<ServiceID> m_sequentialServices;
+        // m_sequentialServices value is delay for same host requests
+        QHash<ServiceID, std::chrono::seconds> m_sequentialServices;
         QSet<ServiceID> m_busyServices;
-        QHash<ServiceID, QQueue<DownloadHandler *>> m_waitingJobs;
+        QHash<ServiceID, QQueue<DownloadHandlerImpl *>> m_waitingJobs;
     };
 
-    uint qHash(const ServiceID &serviceID, uint seed);
-    bool operator==(const ServiceID &lhs, const ServiceID &rhs);
+    template <typename Context, typename Func>
+    void DownloadManager::download(const DownloadRequest &downloadRequest, bool useProxy, Context context, Func &&slot)
+    {
+        const DownloadHandler *handler = download(downloadRequest, useProxy);
+        connect(handler, &DownloadHandler::finished, context, slot);
+    }
 }
-
-#endif // NET_DOWNLOADMANAGER_H

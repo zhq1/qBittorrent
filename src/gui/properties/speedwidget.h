@@ -26,40 +26,40 @@
  * exception statement from your version.
  */
 
-#ifndef SPEEDWIDGET_H
-#define SPEEDWIDGET_H
+#pragma once
 
 #include <QComboBox>
 #include <QWidget>
 
-#include "speedplotview.h"
-
-class QVBoxLayout;
 class QHBoxLayout;
 class QLabel;
 class QMenu;
-class QSignalMapper;
-class PropertiesWidget;
+class QVBoxLayout;
 
-class ComboBoxMenuButton : public QComboBox
+class PropertiesWidget;
+class SpeedPlotView;
+
+class ComboBoxMenuButton final : public QComboBox
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(ComboBoxMenuButton)
 
 public:
     ComboBoxMenuButton(QWidget *parent, QMenu *menu);
     void showPopup() override;
 
 private:
-    QMenu *m_menu;
+    QMenu *m_menu = nullptr;
 };
 
 
 class SpeedWidget : public QWidget
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(SpeedWidget)
 
 public:
-    SpeedWidget(PropertiesWidget *parent);
+    explicit SpeedWidget(PropertiesWidget *parent);
     ~SpeedWidget();
 
 private slots:
@@ -71,16 +71,13 @@ private:
     void loadSettings();
     void saveSettings() const;
 
-    QVBoxLayout *m_layout;
-    QHBoxLayout *m_hlayout;
-    QLabel *m_periodLabel;
-    QComboBox *m_periodCombobox;
-    SpeedPlotView *m_plot;
+    QVBoxLayout *m_layout = nullptr;
+    QHBoxLayout *m_hlayout = nullptr;
+    QLabel *m_periodLabel = nullptr;
+    QComboBox *m_periodCombobox = nullptr;
+    SpeedPlotView *m_plot = nullptr;
 
-    ComboBoxMenuButton *m_graphsButton;
-    QMenu *m_graphsMenu;
+    ComboBoxMenuButton *m_graphsButton = nullptr;
+    QMenu *m_graphsMenu = nullptr;
     QList<QAction *> m_graphsMenuActions;
-    QSignalMapper *m_graphsSignalMapper;
 };
-
-#endif // SPEEDWIDGET_H

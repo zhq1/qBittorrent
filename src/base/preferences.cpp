@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2014  sledgehammer999 <sledgehammer999@qbittorrent.org>
+ * Copyright (C) 2014  sledgehammer999 <hammered999@gmail.com>
  * Copyright (C) 2006  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -29,32 +29,48 @@
 
 #include "preferences.h"
 
-#include <QCryptographicHash>
-#include <QDir>
-#include <QLocale>
-#include <QMutableListIterator>
-#include <QSettings>
+#include <algorithm>
+#include <chrono>
 
-#ifndef DISABLE_GUI
-#include <QApplication>
-#else
 #include <QCoreApplication>
-#endif
+#include <QDateTime>
+#include <QDir>
+#include <QList>
+#include <QLocale>
+#include <QNetworkCookie>
+#include <QSettings>
+#include <QTime>
 
-#ifdef Q_OS_WIN
-#include <shlobj.h>
-#include <winreg.h>
-#include <QRegularExpression>
-#endif
-
-#ifdef Q_OS_MAC
-#include <CoreServices/CoreServices.h>
-#endif
-
-#include "logger.h"
+#include "algorithm.h"
+#include "global.h"
+#include "path.h"
+#include "profile.h"
 #include "settingsstorage.h"
 #include "utils/fs.h"
-#include "utils/misc.h"
+
+namespace
+{
+    template <typename T>
+    T value(const QString &key, const T &defaultValue = {})
+    {
+        return SettingsStorage::instance()->loadValue(key, defaultValue);
+    }
+
+    template <typename T>
+    void setValue(const QString &key, const T &value)
+    {
+        SettingsStorage::instance()->storeValue(key, value);
+    }
+
+#ifdef Q_OS_WIN
+    QString makeProfileID(const Path &profilePath, const QString &profileName)
+    {
+        return profilePath.isEmpty()
+                ? profileName
+                : profileName + u'@' + Utils::Fs::toValidFileName(profilePath.data(), {});
+    }
+#endif
+}
 
 Preferences *Preferences::m_instance = nullptr;
 
@@ -73,1497 +89,2143 @@ void Preferences::initInstance()
 
 void Preferences::freeInstance()
 {
-    if (m_instance) {
-        delete m_instance;
-        m_instance = nullptr;
-    }
-}
-
-const QVariant Preferences::value(const QString &key, const QVariant &defaultValue) const
-{
-    return SettingsStorage::instance()->loadValue(key, defaultValue);
-}
-
-void Preferences::setValue(const QString &key, const QVariant &value)
-{
-    SettingsStorage::instance()->storeValue(key, value);
+    delete m_instance;
+    m_instance = nullptr;
 }
 
 // General options
 QString Preferences::getLocale() const
 {
-    return value("Preferences/General/Locale", QLocale::system().name()).toString();
+    const auto localeName = value<QString>(u"Preferences/General/Locale"_s);
+    return (localeName.isEmpty() ? QLocale::system().name() : localeName);
 }
 
 void Preferences::setLocale(const QString &locale)
 {
-    setValue("Preferences/General/Locale", locale);
+    if (locale == getLocale())
+        return;
+
+    setValue(u"Preferences/General/Locale"_s, locale);
 }
 
-bool Preferences::deleteTorrentFilesAsDefault() const
+bool Preferences::useCustomUITheme() const
 {
-    return value("Preferences/General/DeleteTorrentsFilesAsDefault", false).toBool();
+    return value(u"Preferences/General/UseCustomUITheme"_s, false) && !customUIThemePath().isEmpty();
 }
 
-void Preferences::setDeleteTorrentFilesAsDefault(bool del)
+void Preferences::setUseCustomUITheme(const bool use)
 {
-    setValue("Preferences/General/DeleteTorrentsFilesAsDefault", del);
+    if (use == useCustomUITheme())
+        return;
+
+    setValue(u"Preferences/General/UseCustomUITheme"_s, use);
+}
+
+Path Preferences::customUIThemePath() const
+{
+    return value<Path>(u"Preferences/General/CustomUIThemePath"_s);
+}
+
+void Preferences::setCustomUIThemePath(const Path &path)
+{
+    if (path == customUIThemePath())
+        return;
+
+    setValue(u"Preferences/General/CustomUIThemePath"_s, path);
+}
+
+bool Preferences::removeTorrentContent() const
+{
+    return value(u"Preferences/General/DeleteTorrentsFilesAsDefault"_s, false);
+}
+
+void Preferences::setRemoveTorrentContent(const bool remove)
+{
+    if (remove == removeTorrentContent())
+        return;
+
+    setValue(u"Preferences/General/DeleteTorrentsFilesAsDefault"_s, remove);
 }
 
 bool Preferences::confirmOnExit() const
 {
-    return value("Preferences/General/ExitConfirm", true).toBool();
+    return value(u"Preferences/General/ExitConfirm"_s, true);
 }
 
-void Preferences::setConfirmOnExit(bool confirm)
+void Preferences::setConfirmOnExit(const bool confirm)
 {
-    setValue("Preferences/General/ExitConfirm", confirm);
+    if (confirm == confirmOnExit())
+        return;
+
+    setValue(u"Preferences/General/ExitConfirm"_s, confirm);
 }
 
 bool Preferences::speedInTitleBar() const
 {
-    return value("Preferences/General/SpeedInTitleBar", false).toBool();
+    return value(u"Preferences/General/SpeedInTitleBar"_s, false);
 }
 
-void Preferences::showSpeedInTitleBar(bool show)
+void Preferences::showSpeedInTitleBar(const bool show)
 {
-    setValue("Preferences/General/SpeedInTitleBar", show);
+    if (show == speedInTitleBar())
+        return;
+
+    setValue(u"Preferences/General/SpeedInTitleBar"_s, show);
 }
 
 bool Preferences::useAlternatingRowColors() const
 {
-    return value("Preferences/General/AlternatingRowColors", true).toBool();
+    return value(u"Preferences/General/AlternatingRowColors"_s, true);
 }
 
-void Preferences::setAlternatingRowColors(bool b)
+void Preferences::setAlternatingRowColors(const bool b)
 {
-    setValue("Preferences/General/AlternatingRowColors", b);
+    if (b == useAlternatingRowColors())
+        return;
+
+    setValue(u"Preferences/General/AlternatingRowColors"_s, b);
+}
+
+bool Preferences::useTorrentStatesColors() const
+{
+    return value(u"GUI/TransferList/UseTorrentStatesColors"_s, true);
+}
+
+void Preferences::setUseTorrentStatesColors(const bool value)
+{
+    if (value == useTorrentStatesColors())
+        return;
+
+    setValue(u"GUI/TransferList/UseTorrentStatesColors"_s, value);
+}
+
+bool Preferences::getProgressBarFollowsTextColor() const
+{
+    return value(u"GUI/TransferList/ProgressBarFollowsTextColor"_s, false);
+}
+
+void Preferences::setProgressBarFollowsTextColor(const bool value)
+{
+    if (value == getProgressBarFollowsTextColor())
+        return;
+
+    setValue(u"GUI/TransferList/ProgressBarFollowsTextColor"_s, value);
 }
 
 bool Preferences::getHideZeroValues() const
 {
-    return value("Preferences/General/HideZeroValues", false).toBool();
+    return value(u"Preferences/General/HideZeroValues"_s, false);
 }
 
-void Preferences::setHideZeroValues(bool b)
+void Preferences::setHideZeroValues(const bool b)
 {
-    setValue("Preferences/General/HideZeroValues", b);
+    if (b == getHideZeroValues())
+        return;
+
+    setValue(u"Preferences/General/HideZeroValues"_s, b);
 }
 
 int Preferences::getHideZeroComboValues() const
 {
-    return value("Preferences/General/HideZeroComboValues", 0).toInt();
+    return value<int>(u"Preferences/General/HideZeroComboValues"_s, 0);
 }
 
-void Preferences::setHideZeroComboValues(int n)
+void Preferences::setHideZeroComboValues(const int n)
 {
-    setValue("Preferences/General/HideZeroComboValues", n);
+    if (n == getHideZeroComboValues())
+        return;
+
+    setValue(u"Preferences/General/HideZeroComboValues"_s, n);
 }
 
 // In Mac OS X the dock is sufficient for our needs so we disable the sys tray functionality.
 // See extensive discussion in https://github.com/qbittorrent/qBittorrent/pull/3018
-#ifndef Q_OS_MAC
-bool Preferences::systrayIntegration() const
+#ifndef Q_OS_MACOS
+bool Preferences::systemTrayEnabled() const
 {
-    return value("Preferences/General/SystrayEnabled", true).toBool();
+    return value(u"Preferences/General/SystrayEnabled"_s, true);
 }
 
-void Preferences::setSystrayIntegration(bool enabled)
+void Preferences::setSystemTrayEnabled(const bool enabled)
 {
-    setValue("Preferences/General/SystrayEnabled", enabled);
+    if (enabled == systemTrayEnabled())
+        return;
+
+    setValue(u"Preferences/General/SystrayEnabled"_s, enabled);
 }
 
 bool Preferences::minimizeToTray() const
 {
-    return value("Preferences/General/MinimizeToTray", false).toBool();
+    return value(u"Preferences/General/MinimizeToTray"_s, false);
 }
 
-void Preferences::setMinimizeToTray(bool b)
+void Preferences::setMinimizeToTray(const bool b)
 {
-    setValue("Preferences/General/MinimizeToTray", b);
+    if (b == minimizeToTray())
+        return;
+
+    setValue(u"Preferences/General/MinimizeToTray"_s, b);
+}
+
+bool Preferences::minimizeToTrayNotified() const
+{
+    return value(u"Preferences/General/MinimizeToTrayNotified"_s, false);
+}
+
+void Preferences::setMinimizeToTrayNotified(const bool b)
+{
+    if (b == minimizeToTrayNotified())
+        return;
+
+    setValue(u"Preferences/General/MinimizeToTrayNotified"_s, b);
 }
 
 bool Preferences::closeToTray() const
 {
-    return value("Preferences/General/CloseToTray", true).toBool();
+    return value(u"Preferences/General/CloseToTray"_s, true);
 }
 
-void Preferences::setCloseToTray(bool b)
+void Preferences::setCloseToTray(const bool b)
 {
-    setValue("Preferences/General/CloseToTray", b);
+    if (b == closeToTray())
+        return;
+
+    setValue(u"Preferences/General/CloseToTray"_s, b);
 }
-#endif
+
+bool Preferences::closeToTrayNotified() const
+{
+    return value(u"Preferences/General/CloseToTrayNotified"_s, false);
+}
+
+void Preferences::setCloseToTrayNotified(const bool b)
+{
+    if (b == closeToTrayNotified())
+        return;
+
+    setValue(u"Preferences/General/CloseToTrayNotified"_s, b);
+}
+
+bool Preferences::iconsInMenusEnabled() const
+{
+    return value(u"Preferences/Advanced/EnableIconsInMenus"_s, true);
+}
+
+void Preferences::setIconsInMenusEnabled(const bool enable)
+{
+    if (enable == iconsInMenusEnabled())
+        return;
+
+    setValue(u"Preferences/Advanced/EnableIconsInMenus"_s, enable);
+}
+#endif // Q_OS_MACOS
+
+qint64 Preferences::getTorrentFileSizeLimit() const
+{
+    return value(u"BitTorrent/TorrentFileSizeLimit"_s, (100 * 1024 * 1024));
+}
+
+void Preferences::setTorrentFileSizeLimit(const qint64 value)
+{
+    if (value == getTorrentFileSizeLimit())
+        return;
+
+    setValue(u"BitTorrent/TorrentFileSizeLimit"_s, value);
+}
+
+int Preferences::getBdecodeDepthLimit() const
+{
+    return value(u"BitTorrent/BdecodeDepthLimit"_s, 100);
+}
+
+void Preferences::setBdecodeDepthLimit(const int value)
+{
+    if (value == getBdecodeDepthLimit())
+        return;
+
+    setValue(u"BitTorrent/BdecodeDepthLimit"_s, value);
+}
+
+int Preferences::getBdecodeTokenLimit() const
+{
+    return value(u"BitTorrent/BdecodeTokenLimit"_s, 10'000'000);
+}
+
+void Preferences::setBdecodeTokenLimit(const int value)
+{
+    if (value == getBdecodeTokenLimit())
+        return;
+
+    setValue(u"BitTorrent/BdecodeTokenLimit"_s, value);
+}
+
+int Preferences::getLoadTorrentMaxDirectoryDepth() const
+{
+    return value(u"BitTorrent/MaxDirectoryDepth"_s, 100);
+}
+
+void Preferences::setLoadTorrentMaxDirectoryDepth(const int value)
+{
+    if (value == getLoadTorrentMaxDirectoryDepth())
+        return;
+
+    setValue(u"BitTorrent/MaxDirectoryDepth"_s, value);
+}
 
 bool Preferences::isToolbarDisplayed() const
 {
-    return value("Preferences/General/ToolbarDisplayed", true).toBool();
+    return value(u"Preferences/General/ToolbarDisplayed"_s, true);
 }
 
-void Preferences::setToolbarDisplayed(bool displayed)
+void Preferences::setToolbarDisplayed(const bool displayed)
 {
-    setValue("Preferences/General/ToolbarDisplayed", displayed);
+    if (displayed == isToolbarDisplayed())
+        return;
+
+    setValue(u"Preferences/General/ToolbarDisplayed"_s, displayed);
+}
+
+bool Preferences::isTorrentContentDragEnabled() const
+{
+    return value(u"Preferences/General/TorrentContentDragEnabled"_s, false);
+}
+
+void Preferences::setTorrentContentDragEnabled(const bool enabled)
+{
+    if (enabled == isTorrentContentDragEnabled())
+        return;
+
+    setValue(u"Preferences/General/TorrentContentDragEnabled"_s, enabled);
 }
 
 bool Preferences::isStatusbarDisplayed() const
 {
-    return value("Preferences/General/StatusbarDisplayed", true).toBool();
+    return value(u"Preferences/General/StatusbarDisplayed"_s, true);
 }
 
-void Preferences::setStatusbarDisplayed(bool displayed)
+void Preferences::setStatusbarDisplayed(const bool displayed)
 {
-    setValue("Preferences/General/StatusbarDisplayed", displayed);
+    if (displayed == isStatusbarDisplayed())
+        return;
+
+    setValue(u"Preferences/General/StatusbarDisplayed"_s, displayed);
 }
 
-bool Preferences::startMinimized() const
+bool Preferences::isStatusbarFreeDiskSpaceDisplayed() const
 {
-    return value("Preferences/General/StartMinimized", false).toBool();
+    return value(u"Preferences/General/StatusbarFreeDiskSpaceDisplayed"_s, false);
 }
 
-void Preferences::setStartMinimized(bool b)
+void Preferences::setStatusbarFreeDiskSpaceDisplayed(const bool displayed)
 {
-    setValue("Preferences/General/StartMinimized", b);
+    if (displayed == isStatusbarFreeDiskSpaceDisplayed())
+        return;
+
+    setValue(u"Preferences/General/StatusbarFreeDiskSpaceDisplayed"_s, displayed);
+}
+
+bool Preferences::isStatusbarExternalIPDisplayed() const
+{
+    return value(u"Preferences/General/StatusbarExternalIPDisplayed"_s, false);
+}
+
+void Preferences::setStatusbarExternalIPDisplayed(const bool displayed)
+{
+    if (displayed == isStatusbarExternalIPDisplayed())
+        return;
+
+    setValue(u"Preferences/General/StatusbarExternalIPDisplayed"_s, displayed);
 }
 
 bool Preferences::isSplashScreenDisabled() const
 {
-    return value("Preferences/General/NoSplashScreen", true).toBool();
+    return value(u"Preferences/General/NoSplashScreen"_s, true);
 }
 
-void Preferences::setSplashScreenDisabled(bool b)
+void Preferences::setSplashScreenDisabled(const bool b)
 {
-    setValue("Preferences/General/NoSplashScreen", b);
+    if (b == isSplashScreenDisabled())
+        return;
+
+    setValue(u"Preferences/General/NoSplashScreen"_s, b);
 }
 
 // Preventing from system suspend while active torrents are presented.
-bool Preferences::preventFromSuspend() const
+bool Preferences::preventFromSuspendWhenDownloading() const
 {
-    return value("Preferences/General/PreventFromSuspend", false).toBool();
+    return value(u"Preferences/General/PreventFromSuspendWhenDownloading"_s, false);
 }
 
-void Preferences::setPreventFromSuspend(bool b)
+void Preferences::setPreventFromSuspendWhenDownloading(const bool b)
 {
-    setValue("Preferences/General/PreventFromSuspend", b);
+    if (b == preventFromSuspendWhenDownloading())
+        return;
+
+    setValue(u"Preferences/General/PreventFromSuspendWhenDownloading"_s, b);
+}
+
+bool Preferences::preventFromSuspendWhenSeeding() const
+{
+    return value(u"Preferences/General/PreventFromSuspendWhenSeeding"_s, false);
+}
+
+void Preferences::setPreventFromSuspendWhenSeeding(const bool b)
+{
+    if (b == preventFromSuspendWhenSeeding())
+        return;
+
+    setValue(u"Preferences/General/PreventFromSuspendWhenSeeding"_s, b);
 }
 
 #ifdef Q_OS_WIN
 bool Preferences::WinStartup() const
 {
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
-    return settings.contains("qBittorrent");
+    const QString profileName = Profile::instance()->profileName();
+    const Path profilePath = Profile::instance()->rootPath();
+    const QString profileID = makeProfileID(profilePath, profileName);
+    const QSettings settings {u"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"_s, QSettings::NativeFormat};
+
+    return settings.contains(profileID);
 }
 
-void Preferences::setWinStartup(bool b)
+void Preferences::setWinStartup(const bool b)
 {
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", QSettings::NativeFormat);
-    if (b) {
-        const QString binPath = "\"" + Utils::Fs::toNativePath(qApp->applicationFilePath()) + "\"";
-        settings.setValue("qBittorrent", binPath);
+    const QString profileName = Profile::instance()->profileName();
+    const Path profilePath = Profile::instance()->rootPath();
+    const QString profileID = makeProfileID(profilePath, profileName);
+    QSettings settings {u"HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"_s, QSettings::NativeFormat};
+    if (b)
+    {
+        const QString configuration = Profile::instance()->configurationName();
+
+        const auto cmd = uR"("%1" "--profile=%2" "--configuration=%3")"_s
+                .arg(Path(qApp->applicationFilePath()).toString(), profilePath.toString(), configuration);
+        settings.setValue(profileID, cmd);
     }
-    else {
-        settings.remove("qBittorrent");
+    else
+    {
+        settings.remove(profileID);
     }
 }
+#endif // Q_OS_WIN
+
+QString Preferences::getStyle() const
+{
+#ifdef Q_OS_WIN
+    const QString defaultStyleName = u"Fusion"_s;
+#else
+    const QString defaultStyleName = u"system"_s;
 #endif
+    const auto styleName = value<QString>(u"Appearance/Style"_s);
+    return styleName.isEmpty() ? defaultStyleName : styleName;
+}
+
+void Preferences::setStyle(const QString &styleName)
+{
+    if (styleName == getStyle())
+        return;
+
+    setValue(u"Appearance/Style"_s, styleName);
+}
 
 // Downloads
-QString Preferences::lastLocationPath() const
+Path Preferences::getScanDirsLastPath() const
 {
-    return Utils::Fs::fromNativePath(value("Preferences/Downloads/LastLocationPath").toString());
+    return value<Path>(u"Preferences/Downloads/ScanDirsLastPath"_s);
 }
 
-void Preferences::setLastLocationPath(const QString &path)
+void Preferences::setScanDirsLastPath(const Path &path)
 {
-    setValue("Preferences/Downloads/LastLocationPath", Utils::Fs::fromNativePath(path));
-}
+    if (path == getScanDirsLastPath())
+        return;
 
-QVariantHash Preferences::getScanDirs() const
-{
-    return value("Preferences/Downloads/ScanDirsV2").toHash();
-}
-
-// This must be called somewhere with data from the model
-void Preferences::setScanDirs(const QVariantHash &dirs)
-{
-    setValue("Preferences/Downloads/ScanDirsV2", dirs);
-}
-
-QString Preferences::getScanDirsLastPath() const
-{
-    return Utils::Fs::fromNativePath(value("Preferences/Downloads/ScanDirsLastPath").toString());
-}
-
-void Preferences::setScanDirsLastPath(const QString &path)
-{
-    setValue("Preferences/Downloads/ScanDirsLastPath", Utils::Fs::fromNativePath(path));
+    setValue(u"Preferences/Downloads/ScanDirsLastPath"_s, path);
 }
 
 bool Preferences::isMailNotificationEnabled() const
 {
-    return value("Preferences/MailNotification/enabled", false).toBool();
+    return value(u"Preferences/MailNotification/enabled"_s, false);
 }
 
-void Preferences::setMailNotificationEnabled(bool enabled)
+void Preferences::setMailNotificationEnabled(const bool enabled)
 {
-    setValue("Preferences/MailNotification/enabled", enabled);
+    if (enabled == isMailNotificationEnabled())
+        return;
+
+    setValue(u"Preferences/MailNotification/enabled"_s, enabled);
 }
 
 QString Preferences::getMailNotificationSender() const
 {
-    return value("Preferences/MailNotification/sender", "qBittorrent_notification@example.com").toString();
+    return value<QString>(u"Preferences/MailNotification/sender"_s);
 }
 
 void Preferences::setMailNotificationSender(const QString &mail)
 {
-    setValue("Preferences/MailNotification/sender", mail);
+    if (mail == getMailNotificationSender())
+        return;
+
+    setValue(u"Preferences/MailNotification/sender"_s, mail);
 }
 
 QString Preferences::getMailNotificationEmail() const
 {
-    return value("Preferences/MailNotification/email").toString();
+    return value<QString>(u"Preferences/MailNotification/email"_s);
 }
 
 void Preferences::setMailNotificationEmail(const QString &mail)
 {
-    setValue("Preferences/MailNotification/email", mail);
+    if (mail == getMailNotificationEmail())
+        return;
+
+    setValue(u"Preferences/MailNotification/email"_s, mail);
 }
 
 QString Preferences::getMailNotificationSMTP() const
 {
-    return value("Preferences/MailNotification/smtp_server", "smtp.changeme.com").toString();
+    return value<QString>(u"Preferences/MailNotification/smtp_server"_s);
 }
 
-void Preferences::setMailNotificationSMTP(const QString &smtp_server)
+void Preferences::setMailNotificationSMTP(const QString &smtpServer)
 {
-    setValue("Preferences/MailNotification/smtp_server", smtp_server);
+    if (smtpServer == getMailNotificationSMTP())
+        return;
+
+    setValue(u"Preferences/MailNotification/smtp_server"_s, smtpServer);
 }
 
-bool Preferences::getMailNotificationSMTPSSL() const
+Net::SMTPEncryptionType Preferences::getMailNotificationSMTPEncryptionType() const
 {
-    return value("Preferences/MailNotification/req_ssl", false).toBool();
+    return value(u"Preferences/MailNotification/SMTPEncryptionType"_s, Net::SMTPEncryptionType::SMTPS);
 }
 
-void Preferences::setMailNotificationSMTPSSL(bool use)
+void Preferences::setMailNotificationSMTPEncryptionType(const Net::SMTPEncryptionType mailEncryptionType)
 {
-    setValue("Preferences/MailNotification/req_ssl", use);
+    if (mailEncryptionType == getMailNotificationSMTPEncryptionType())
+        return;
+
+    setValue(u"Preferences/MailNotification/SMTPEncryptionType"_s, mailEncryptionType);
 }
 
 bool Preferences::getMailNotificationSMTPAuth() const
 {
-    return value("Preferences/MailNotification/req_auth", false).toBool();
+    return value(u"Preferences/MailNotification/req_auth"_s, false);
 }
 
-void Preferences::setMailNotificationSMTPAuth(bool use)
+void Preferences::setMailNotificationSMTPAuth(const bool use)
 {
-    setValue("Preferences/MailNotification/req_auth", use);
+    if (use == getMailNotificationSMTPAuth())
+        return;
+
+    setValue(u"Preferences/MailNotification/req_auth"_s, use);
 }
 
 QString Preferences::getMailNotificationSMTPUsername() const
 {
-    return value("Preferences/MailNotification/username").toString();
+    return value<QString>(u"Preferences/MailNotification/username"_s);
 }
 
 void Preferences::setMailNotificationSMTPUsername(const QString &username)
 {
-    setValue("Preferences/MailNotification/username", username);
+    if (username == getMailNotificationSMTPUsername())
+        return;
+
+    setValue(u"Preferences/MailNotification/username"_s, username);
 }
 
 QString Preferences::getMailNotificationSMTPPassword() const
 {
-    return value("Preferences/MailNotification/password").toString();
+    return value<QString>(u"Preferences/MailNotification/password"_s);
 }
 
 void Preferences::setMailNotificationSMTPPassword(const QString &password)
 {
-    setValue("Preferences/MailNotification/password", password);
+    if (password == getMailNotificationSMTPPassword())
+        return;
+
+    setValue(u"Preferences/MailNotification/password"_s, password);
 }
 
 int Preferences::getActionOnDblClOnTorrentDl() const
 {
-    return value("Preferences/Downloads/DblClOnTorDl", 0).toInt();
+    return value<int>(u"Preferences/Downloads/DblClOnTorDl"_s, 0);
 }
 
-void Preferences::setActionOnDblClOnTorrentDl(int act)
+void Preferences::setActionOnDblClOnTorrentDl(const int act)
 {
-    setValue("Preferences/Downloads/DblClOnTorDl", act);
+    if (act == getActionOnDblClOnTorrentDl())
+        return;
+
+    setValue(u"Preferences/Downloads/DblClOnTorDl"_s, act);
 }
 
 int Preferences::getActionOnDblClOnTorrentFn() const
 {
-    return value("Preferences/Downloads/DblClOnTorFn", 1).toInt();
+    return value<int>(u"Preferences/Downloads/DblClOnTorFn"_s, 1);
 }
 
-void Preferences::setActionOnDblClOnTorrentFn(int act)
+void Preferences::setActionOnDblClOnTorrentFn(const int act)
 {
-    setValue("Preferences/Downloads/DblClOnTorFn", act);
+    if (act == getActionOnDblClOnTorrentFn())
+        return;
+
+    setValue(u"Preferences/Downloads/DblClOnTorFn"_s, act);
 }
 
 QTime Preferences::getSchedulerStartTime() const
 {
-    return value("Preferences/Scheduler/start_time", QTime(8,0)).toTime();
+    return value(u"Preferences/Scheduler/start_time"_s, QTime(8, 0));
 }
 
 void Preferences::setSchedulerStartTime(const QTime &time)
 {
-    setValue("Preferences/Scheduler/start_time", time);
+    if (time == getSchedulerStartTime())
+        return;
+
+    setValue(u"Preferences/Scheduler/start_time"_s, time);
 }
 
 QTime Preferences::getSchedulerEndTime() const
 {
-    return value("Preferences/Scheduler/end_time", QTime(20,0)).toTime();
+    return value(u"Preferences/Scheduler/end_time"_s, QTime(20, 0));
 }
 
 void Preferences::setSchedulerEndTime(const QTime &time)
 {
-    setValue("Preferences/Scheduler/end_time", time);
+    if (time == getSchedulerEndTime())
+        return;
+
+    setValue(u"Preferences/Scheduler/end_time"_s, time);
 }
 
-SchedulerDays Preferences::getSchedulerDays() const
+Scheduler::Days Preferences::getSchedulerDays() const
 {
-    return static_cast<SchedulerDays>(value("Preferences/Scheduler/days", EVERY_DAY).toInt());
+    return value(u"Preferences/Scheduler/days"_s, Scheduler::Days::EveryDay);
 }
 
-void Preferences::setSchedulerDays(SchedulerDays days)
+void Preferences::setSchedulerDays(const Scheduler::Days days)
 {
-    setValue("Preferences/Scheduler/days", static_cast<int>(days));
+    if (days == getSchedulerDays())
+        return;
+
+    setValue(u"Preferences/Scheduler/days"_s, days);
 }
 
 // Search
 bool Preferences::isSearchEnabled() const
 {
-    return value("Preferences/Search/SearchEnabled", false).toBool();
+    return value(u"Preferences/Search/SearchEnabled"_s, false);
 }
 
-void Preferences::setSearchEnabled(bool enabled)
+void Preferences::setSearchEnabled(const bool enabled)
 {
-    setValue("Preferences/Search/SearchEnabled", enabled);
+    if (enabled == isSearchEnabled())
+        return;
+
+    setValue(u"Preferences/Search/SearchEnabled"_s, enabled);
 }
 
-bool Preferences::isWebUiEnabled() const
+int Preferences::searchHistoryLength() const
+{
+    const int val = value(u"Search/HistoryLength"_s, 50);
+    return std::clamp(val, 0, 99);
+}
+
+void Preferences::setSearchHistoryLength(const int length)
+{
+    const int clampedLength = std::clamp(length, 0, 99);
+    if (clampedLength == searchHistoryLength())
+        return;
+
+    setValue(u"Search/HistoryLength"_s, clampedLength);
+}
+
+bool Preferences::storeSearchJobs() const
+{
+    return value(u"Search/StoreSearchJobs"_s, false);
+}
+
+void Preferences::setStoreSearchJobs(const bool enabled)
+{
+    if (enabled == storeSearchJobs())
+        return;
+
+    setValue(u"Search/StoreSearchJobs"_s, enabled);
+}
+
+bool Preferences::storeSearchJobResults() const
+{
+    return value(u"Search/StoreSearchJobResults"_s, false);
+}
+
+void Preferences::setStoreSearchJobResults(const bool enabled)
+{
+    if (enabled == storeSearchJobResults())
+        return;
+
+    setValue(u"Search/StoreSearchJobResults"_s, enabled);
+}
+
+bool Preferences::closeSearchTabWithMiddleClick() const
+{
+    return value(u"Search/CloseSearchTabWithMiddleClick"_s, true);
+}
+
+void Preferences::setCloseSearchTabWithMiddleClick(const bool enabled)
+{
+    if (enabled == closeSearchTabWithMiddleClick())
+        return;
+
+    setValue(u"Search/CloseSearchTabWithMiddleClick"_s, enabled);
+}
+
+bool Preferences::isWebUIEnabled() const
 {
 #ifdef DISABLE_GUI
-    return true;
+    const bool defaultValue = true;
 #else
-    return value("Preferences/WebUI/Enabled", false).toBool();
+    const bool defaultValue = false;
 #endif
+    return value(u"WebUI/Enabled"_s, defaultValue);
 }
 
-void Preferences::setWebUiEnabled(bool enabled)
+void Preferences::setWebUIEnabled(const bool enabled)
 {
-    setValue("Preferences/WebUI/Enabled", enabled);
+    if (enabled == isWebUIEnabled())
+        return;
+
+    setValue(u"WebUI/Enabled"_s, enabled);
 }
 
-bool Preferences::isWebUiLocalAuthEnabled() const
+bool Preferences::isWebUILocalAuthEnabled() const
 {
-    return value("Preferences/WebUI/LocalHostAuth", true).toBool();
+    return value(u"WebUI/LocalHostAuth"_s, true);
 }
 
-void Preferences::setWebUiLocalAuthEnabled(bool enabled)
+void Preferences::setWebUILocalAuthEnabled(const bool enabled)
 {
-    setValue("Preferences/WebUI/LocalHostAuth", enabled);
+    if (enabled == isWebUILocalAuthEnabled())
+        return;
+
+    setValue(u"WebUI/LocalHostAuth"_s, enabled);
 }
 
-bool Preferences::isWebUiAuthSubnetWhitelistEnabled() const
+bool Preferences::isWebUIAuthSubnetWhitelistEnabled() const
 {
-    return value("Preferences/WebUI/AuthSubnetWhitelistEnabled", false).toBool();
+    return value(u"WebUI/AuthSubnetWhitelistEnabled"_s, false);
 }
 
-void Preferences::setWebUiAuthSubnetWhitelistEnabled(bool enabled)
+void Preferences::setWebUIAuthSubnetWhitelistEnabled(const bool enabled)
 {
-    setValue("Preferences/WebUI/AuthSubnetWhitelistEnabled", enabled);
+    if (enabled == isWebUIAuthSubnetWhitelistEnabled())
+        return;
+
+    setValue(u"WebUI/AuthSubnetWhitelistEnabled"_s, enabled);
 }
 
-QList<Utils::Net::Subnet> Preferences::getWebUiAuthSubnetWhitelist() const
+QList<Utils::Net::Subnet> Preferences::getWebUIAuthSubnetWhitelist() const
 {
-    QList<Utils::Net::Subnet> subnets;
-    foreach (const QString &rawSubnet, value("Preferences/WebUI/AuthSubnetWhitelist").toStringList()) {
-        bool ok = false;
-        const Utils::Net::Subnet subnet = Utils::Net::parseSubnet(rawSubnet.trimmed(), &ok);
-        if (ok)
-            subnets.append(subnet);
+    const auto subnets = value<QStringList>(u"WebUI/AuthSubnetWhitelist"_s);
+
+    QList<Utils::Net::Subnet> ret;
+    ret.reserve(subnets.size());
+
+    for (const QString &rawSubnet : subnets)
+    {
+        const std::optional<Utils::Net::Subnet> subnet = Utils::Net::parseSubnet(rawSubnet.trimmed());
+        if (subnet)
+            ret.append(subnet.value());
     }
 
-    return subnets;
+    return ret;
 }
 
-void Preferences::setWebUiAuthSubnetWhitelist(QStringList subnets)
+void Preferences::setWebUIAuthSubnetWhitelist(QStringList subnets)
 {
-    QMutableListIterator<QString> i(subnets);
-    while (i.hasNext()) {
-        bool ok = false;
-        const Utils::Net::Subnet subnet = Utils::Net::parseSubnet(i.next().trimmed(), &ok);
-        if (!ok)
-            i.remove();
-    }
+    subnets.removeIf([](const QString &subnet)
+    {
+        return !Utils::Net::parseSubnet(subnet.trimmed()).has_value();
+    });
 
-    setValue("Preferences/WebUI/AuthSubnetWhitelist", subnets);
+    setValue(u"WebUI/AuthSubnetWhitelist"_s, subnets);
 }
 
 QString Preferences::getServerDomains() const
 {
-    return value("Preferences/WebUI/ServerDomains", "*").toString();
+    return value<QString>(u"WebUI/ServerDomains"_s, u"*"_s);
 }
 
 void Preferences::setServerDomains(const QString &str)
 {
-    setValue("Preferences/WebUI/ServerDomains", str);
+    if (str == getServerDomains())
+        return;
+
+    setValue(u"WebUI/ServerDomains"_s, str);
 }
 
-QString Preferences::getWebUiAddress() const
+QString Preferences::getWebUIAddress() const
 {
-    return value("Preferences/WebUI/Address", "*").toString().trimmed();
+    return value<QString>(u"WebUI/Address"_s, u"*"_s).trimmed();
 }
 
-void Preferences::setWebUiAddress(const QString &addr)
+void Preferences::setWebUIAddress(const QString &addr)
 {
-    setValue("Preferences/WebUI/Address", addr.trimmed());
+    if (addr == getWebUIAddress())
+        return;
+
+    setValue(u"WebUI/Address"_s, addr.trimmed());
 }
 
-quint16 Preferences::getWebUiPort() const
+quint16 Preferences::getWebUIPort() const
 {
-    return value("Preferences/WebUI/Port", 8080).toInt();
+    return value<quint16>(u"WebUI/Port"_s, 8080);
 }
 
-void Preferences::setWebUiPort(quint16 port)
+void Preferences::setWebUIPort(const quint16 port)
 {
-    setValue("Preferences/WebUI/Port", port);
+    if (port == getWebUIPort())
+        return;
+
+    // cast to `int` type so it will show human readable unit in configuration file
+    setValue(u"WebUI/Port"_s, static_cast<int>(port));
 }
 
 bool Preferences::useUPnPForWebUIPort() const
 {
-#ifdef DISABLE_GUI
-    return value("Preferences/WebUI/UseUPnP", true).toBool();
-#else
-    return value("Preferences/WebUI/UseUPnP", false).toBool();
-#endif
+    return value(u"WebUI/UseUPnP"_s, false);
 }
 
-void Preferences::setUPnPForWebUIPort(bool enabled)
+void Preferences::setUPnPForWebUIPort(const bool enabled)
 {
-    setValue("Preferences/WebUI/UseUPnP", enabled);
-}
-
-QString Preferences::getWebUiUsername() const
-{
-    return value("Preferences/WebUI/Username", "admin").toString();
-}
-
-void Preferences::setWebUiUsername(const QString &username)
-{
-    setValue("Preferences/WebUI/Username", username);
-}
-
-QString Preferences::getWebUiPassword() const
-{
-    QString passHa1 = value("Preferences/WebUI/Password_ha1").toString();
-    if (passHa1.isEmpty()) {
-        QCryptographicHash md5(QCryptographicHash::Md5);
-        md5.addData("adminadmin");
-        passHa1 = md5.result().toHex();
-    }
-    return passHa1;
-}
-
-void Preferences::setWebUiPassword(const QString &newPassword)
-{
-    // Do not overwrite current password with its hash
-    if (newPassword == getWebUiPassword())
+    if (enabled == useUPnPForWebUIPort())
         return;
 
-    // Encode to md5 and save
-    QCryptographicHash md5(QCryptographicHash::Md5);
-    md5.addData(newPassword.toLocal8Bit());
-
-    setValue("Preferences/WebUI/Password_ha1", md5.result().toHex());
+    setValue(u"WebUI/UseUPnP"_s, enabled);
 }
 
-bool Preferences::isWebUiClickjackingProtectionEnabled() const
+QString Preferences::getWebUIUsername() const
 {
-    return value("Preferences/WebUI/ClickjackingProtection", true).toBool();
+    return value<QString>(u"WebUI/Username"_s, u"admin"_s);
 }
 
-void Preferences::setWebUiClickjackingProtectionEnabled(bool enabled)
+void Preferences::setWebUIUsername(const QString &username)
 {
-    setValue("Preferences/WebUI/ClickjackingProtection", enabled);
+    if (username == getWebUIUsername())
+        return;
+
+    setValue(u"WebUI/Username"_s, username);
 }
 
-bool Preferences::isWebUiCSRFProtectionEnabled() const
+QByteArray Preferences::getWebUIPassword() const
 {
-    return value("Preferences/WebUI/CSRFProtection", true).toBool();
+    return value<QByteArray>(u"WebUI/Password_PBKDF2"_s);
 }
 
-void Preferences::setWebUiCSRFProtectionEnabled(bool enabled)
+void Preferences::setWebUIPassword(const QByteArray &password)
 {
-    setValue("Preferences/WebUI/CSRFProtection", enabled);
+    if (password == getWebUIPassword())
+        return;
+
+    setValue(u"WebUI/Password_PBKDF2"_s, password);
 }
 
-bool Preferences::isWebUiHttpsEnabled() const
+QString Preferences::getWebUIApiKey() const
 {
-    return value("Preferences/WebUI/HTTPS/Enabled", false).toBool();
+    return value<QString>(u"WebUI/APIKey"_s);
 }
 
-void Preferences::setWebUiHttpsEnabled(bool enabled)
+void Preferences::setWebUIApiKey(const QString &apiKey)
 {
-    setValue("Preferences/WebUI/HTTPS/Enabled", enabled);
+    if (apiKey == getWebUIApiKey())
+        return;
+
+    setValue(u"WebUI/APIKey"_s, apiKey);
 }
 
-QByteArray Preferences::getWebUiHttpsCertificate() const
+int Preferences::getWebUIMaxAuthFailCount() const
 {
-    return value("Preferences/WebUI/HTTPS/Certificate").toByteArray();
+    return value<int>(u"WebUI/MaxAuthenticationFailCount"_s, 5);
 }
 
-void Preferences::setWebUiHttpsCertificate(const QByteArray &data)
+void Preferences::setWebUIMaxAuthFailCount(const int count)
 {
-    setValue("Preferences/WebUI/HTTPS/Certificate", data);
+    if (count == getWebUIMaxAuthFailCount())
+        return;
+
+    setValue(u"WebUI/MaxAuthenticationFailCount"_s, count);
 }
 
-QByteArray Preferences::getWebUiHttpsKey() const
+std::chrono::seconds Preferences::getWebUIBanDuration() const
 {
-    return value("Preferences/WebUI/HTTPS/Key").toByteArray();
+    return std::chrono::seconds(value<int>(u"WebUI/BanDuration"_s, 3600));
 }
 
-void Preferences::setWebUiHttpsKey(const QByteArray &data)
+void Preferences::setWebUIBanDuration(const std::chrono::seconds duration)
 {
-    setValue("Preferences/WebUI/HTTPS/Key", data);
+    if (duration == getWebUIBanDuration())
+        return;
+
+    setValue(u"WebUI/BanDuration"_s, static_cast<int>(duration.count()));
 }
 
-bool Preferences::isAltWebUiEnabled() const
+int Preferences::getWebUISessionTimeout() const
 {
-    return value("Preferences/WebUI/AlternativeUIEnabled", false).toBool();
+    return value<int>(u"WebUI/SessionTimeout"_s, 3600);
 }
 
-void Preferences::setAltWebUiEnabled(bool enabled)
+void Preferences::setWebUISessionTimeout(const int timeout)
 {
-    setValue("Preferences/WebUI/AlternativeUIEnabled", enabled);
+    if (timeout == getWebUISessionTimeout())
+        return;
+
+    setValue(u"WebUI/SessionTimeout"_s, timeout);
 }
 
-QString Preferences::getWebUiRootFolder() const
+int Preferences::getWebUISessionsCountLimit() const
 {
-    return value("Preferences/WebUI/RootFolder").toString();
+    return value<int>(u"WebUI/SessionsCountLimit"_s, 15);
 }
 
-void Preferences::setWebUiRootFolder(const QString &path)
+void Preferences::setWebUISessionsCountLimit(const int limit)
 {
-    setValue("Preferences/WebUI/RootFolder", path);
+    if (limit == getWebUISessionsCountLimit())
+        return;
+
+    setValue(u"WebUI/SessionsCountLimit"_s, limit);
+}
+
+bool Preferences::isWebUIClickjackingProtectionEnabled() const
+{
+    return value(u"WebUI/ClickjackingProtection"_s, true);
+}
+
+void Preferences::setWebUIClickjackingProtectionEnabled(const bool enabled)
+{
+    if (enabled == isWebUIClickjackingProtectionEnabled())
+        return;
+
+    setValue(u"WebUI/ClickjackingProtection"_s, enabled);
+}
+
+bool Preferences::isWebUICSRFProtectionEnabled() const
+{
+    return value(u"WebUI/CSRFProtection"_s, true);
+}
+
+void Preferences::setWebUICSRFProtectionEnabled(const bool enabled)
+{
+    if (enabled == isWebUICSRFProtectionEnabled())
+        return;
+
+    setValue(u"WebUI/CSRFProtection"_s, enabled);
+}
+
+bool Preferences::isWebUISecureCookieEnabled() const
+{
+    return value(u"WebUI/SecureCookie"_s, true);
+}
+
+void Preferences::setWebUISecureCookieEnabled(const bool enabled)
+{
+    if (enabled == isWebUISecureCookieEnabled())
+        return;
+
+    setValue(u"WebUI/SecureCookie"_s, enabled);
+}
+
+bool Preferences::isWebUIHostHeaderValidationEnabled() const
+{
+    return value(u"WebUI/HostHeaderValidation"_s, true);
+}
+
+void Preferences::setWebUIHostHeaderValidationEnabled(const bool enabled)
+{
+    if (enabled == isWebUIHostHeaderValidationEnabled())
+        return;
+
+    setValue(u"WebUI/HostHeaderValidation"_s, enabled);
+}
+
+bool Preferences::isWebUIHttpsEnabled() const
+{
+    return value(u"WebUI/HTTPS/Enabled"_s, false);
+}
+
+void Preferences::setWebUIHttpsEnabled(const bool enabled)
+{
+    if (enabled == isWebUIHttpsEnabled())
+        return;
+
+    setValue(u"WebUI/HTTPS/Enabled"_s, enabled);
+}
+
+Path Preferences::getWebUIHttpsCertificatePath() const
+{
+    return value<Path>(u"WebUI/HTTPS/CertificatePath"_s);
+}
+
+void Preferences::setWebUIHttpsCertificatePath(const Path &path)
+{
+    if (path == getWebUIHttpsCertificatePath())
+        return;
+
+    setValue(u"WebUI/HTTPS/CertificatePath"_s, path);
+}
+
+Path Preferences::getWebUIHttpsKeyPath() const
+{
+    return value<Path>(u"WebUI/HTTPS/KeyPath"_s);
+}
+
+void Preferences::setWebUIHttpsKeyPath(const Path &path)
+{
+    if (path == getWebUIHttpsKeyPath())
+        return;
+
+    setValue(u"WebUI/HTTPS/KeyPath"_s, path);
+}
+
+bool Preferences::isAltWebUIEnabled() const
+{
+    return value(u"WebUI/AlternativeUIEnabled"_s, false);
+}
+
+void Preferences::setAltWebUIEnabled(const bool enabled)
+{
+    if (enabled == isAltWebUIEnabled())
+        return;
+
+    setValue(u"WebUI/AlternativeUIEnabled"_s, enabled);
+}
+
+Path Preferences::getWebUIRootFolder() const
+{
+    return value<Path>(u"WebUI/RootFolder"_s);
+}
+
+void Preferences::setWebUIRootFolder(const Path &path)
+{
+    if (path == getWebUIRootFolder())
+        return;
+
+    setValue(u"WebUI/RootFolder"_s, path);
+}
+
+bool Preferences::isWebUICustomHTTPHeadersEnabled() const
+{
+    return value(u"WebUI/CustomHTTPHeadersEnabled"_s, false);
+}
+
+void Preferences::setWebUICustomHTTPHeadersEnabled(const bool enabled)
+{
+    if (enabled == isWebUICustomHTTPHeadersEnabled())
+        return;
+
+    setValue(u"WebUI/CustomHTTPHeadersEnabled"_s, enabled);
+}
+
+QString Preferences::getWebUICustomHTTPHeaders() const
+{
+    return value<QString>(u"WebUI/CustomHTTPHeaders"_s);
+}
+
+void Preferences::setWebUICustomHTTPHeaders(const QString &headers)
+{
+    if (headers == getWebUICustomHTTPHeaders())
+        return;
+
+    setValue(u"WebUI/CustomHTTPHeaders"_s, headers);
+}
+
+bool Preferences::isWebUIReverseProxySupportEnabled() const
+{
+    return value(u"WebUI/ReverseProxySupportEnabled"_s, false);
+}
+
+void Preferences::setWebUIReverseProxySupportEnabled(const bool enabled)
+{
+    if (enabled == isWebUIReverseProxySupportEnabled())
+        return;
+
+    setValue(u"WebUI/ReverseProxySupportEnabled"_s, enabled);
+}
+
+QString Preferences::getWebUITrustedReverseProxiesList() const
+{
+    return value<QString>(u"WebUI/TrustedReverseProxiesList"_s);
+}
+
+void Preferences::setWebUITrustedReverseProxiesList(const QString &addr)
+{
+    if (addr == getWebUITrustedReverseProxiesList())
+        return;
+
+    setValue(u"WebUI/TrustedReverseProxiesList"_s, addr);
 }
 
 bool Preferences::isDynDNSEnabled() const
 {
-    return value("Preferences/DynDNS/Enabled", false).toBool();
+    return value(u"Preferences/DynDNS/Enabled"_s, false);
 }
 
-void Preferences::setDynDNSEnabled(bool enabled)
+void Preferences::setDynDNSEnabled(const bool enabled)
 {
-    setValue("Preferences/DynDNS/Enabled", enabled);
+    if (enabled == isDynDNSEnabled())
+        return;
+
+    setValue(u"Preferences/DynDNS/Enabled"_s, enabled);
 }
 
 DNS::Service Preferences::getDynDNSService() const
 {
-    return DNS::Service(value("Preferences/DynDNS/Service", DNS::DYNDNS).toInt());
+    return value(u"Preferences/DynDNS/Service"_s, DNS::Service::DynDNS);
 }
 
-void Preferences::setDynDNSService(int service)
+void Preferences::setDynDNSService(const DNS::Service service)
 {
-    setValue("Preferences/DynDNS/Service", service);
+    if (service == getDynDNSService())
+        return;
+
+    setValue(u"Preferences/DynDNS/Service"_s, service);
 }
 
 QString Preferences::getDynDomainName() const
 {
-    return value("Preferences/DynDNS/DomainName", "changeme.dyndns.org").toString();
+    return value<QString>(u"Preferences/DynDNS/DomainName"_s, u"changeme.dyndns.org"_s);
 }
 
 void Preferences::setDynDomainName(const QString &name)
 {
-    setValue("Preferences/DynDNS/DomainName", name);
+    if (name == getDynDomainName())
+        return;
+
+    setValue(u"Preferences/DynDNS/DomainName"_s, name);
 }
 
 QString Preferences::getDynDNSUsername() const
 {
-    return value("Preferences/DynDNS/Username").toString();
+    return value<QString>(u"Preferences/DynDNS/Username"_s);
 }
 
 void Preferences::setDynDNSUsername(const QString &username)
 {
-    setValue("Preferences/DynDNS/Username", username);
+    if (username == getDynDNSUsername())
+        return;
+
+    setValue(u"Preferences/DynDNS/Username"_s, username);
 }
 
 QString Preferences::getDynDNSPassword() const
 {
-    return value("Preferences/DynDNS/Password").toString();
+    return value<QString>(u"Preferences/DynDNS/Password"_s);
 }
 
 void Preferences::setDynDNSPassword(const QString &password)
 {
-    setValue("Preferences/DynDNS/Password", password);
+    if (password == getDynDNSPassword())
+        return;
+
+    setValue(u"Preferences/DynDNS/Password"_s, password);
 }
 
 // Advanced settings
-void Preferences::clearUILockPassword()
+QByteArray Preferences::getUILockPassword() const
 {
-    setValue("Locking/password", QString());
+    return value<QByteArray>(u"Locking/password_PBKDF2"_s);
 }
 
-QString Preferences::getUILockPasswordMD5() const
+void Preferences::setUILockPassword(const QByteArray &password)
 {
-    return value("Locking/password").toString();
-}
+    if (password == getUILockPassword())
+        return;
 
-void Preferences::setUILockPassword(const QString &clearPassword)
-{
-    QCryptographicHash md5(QCryptographicHash::Md5);
-    md5.addData(clearPassword.toLocal8Bit());
-    QString md5Password = md5.result().toHex();
-    setValue("Locking/password", md5Password);
+    setValue(u"Locking/password_PBKDF2"_s, password);
 }
 
 bool Preferences::isUILocked() const
 {
-    return value("Locking/locked", false).toBool();
+    return value(u"Locking/locked"_s, false);
 }
 
-void Preferences::setUILocked(bool locked)
+void Preferences::setUILocked(const bool locked)
 {
-    return setValue("Locking/locked", locked);
+    if (locked == isUILocked())
+        return;
+
+    setValue(u"Locking/locked"_s, locked);
 }
 
-bool Preferences::isAutoRunEnabled() const
+bool Preferences::isAutoRunOnTorrentAddedEnabled() const
 {
-    return value("AutoRun/enabled", false).toBool();
+    return value(u"AutoRun/OnTorrentAdded/Enabled"_s, false);
 }
 
-void Preferences::setAutoRunEnabled(bool enabled)
+void Preferences::setAutoRunOnTorrentAddedEnabled(const bool enabled)
 {
-    return setValue("AutoRun/enabled", enabled);
+    if (enabled == isAutoRunOnTorrentAddedEnabled())
+        return;
+
+    setValue(u"AutoRun/OnTorrentAdded/Enabled"_s, enabled);
 }
 
-QString Preferences::getAutoRunProgram() const
+QString Preferences::getAutoRunOnTorrentAddedProgram() const
 {
-    return value("AutoRun/program").toString();
+    return value<QString>(u"AutoRun/OnTorrentAdded/Program"_s);
 }
 
-void Preferences::setAutoRunProgram(const QString &program)
+void Preferences::setAutoRunOnTorrentAddedProgram(const QString &program)
 {
-    setValue("AutoRun/program", program);
+    if (program == getAutoRunOnTorrentAddedProgram())
+        return;
+
+    setValue(u"AutoRun/OnTorrentAdded/Program"_s, program);
 }
+
+bool Preferences::isAutoRunOnTorrentFinishedEnabled() const
+{
+    return value(u"AutoRun/enabled"_s, false);
+}
+
+void Preferences::setAutoRunOnTorrentFinishedEnabled(const bool enabled)
+{
+    if (enabled == isAutoRunOnTorrentFinishedEnabled())
+        return;
+
+    setValue(u"AutoRun/enabled"_s, enabled);
+}
+
+QString Preferences::getAutoRunOnTorrentFinishedProgram() const
+{
+    return value<QString>(u"AutoRun/program"_s);
+}
+
+void Preferences::setAutoRunOnTorrentFinishedProgram(const QString &program)
+{
+    if (program == getAutoRunOnTorrentFinishedProgram())
+        return;
+
+    setValue(u"AutoRun/program"_s, program);
+}
+
+#if defined(Q_OS_WIN)
+bool Preferences::isAutoRunConsoleEnabled() const
+{
+    return value(u"AutoRun/ConsoleEnabled"_s, false);
+}
+
+void Preferences::setAutoRunConsoleEnabled(const bool enabled)
+{
+    if (enabled == isAutoRunConsoleEnabled())
+        return;
+
+    setValue(u"AutoRun/ConsoleEnabled"_s, enabled);
+}
+#endif
 
 bool Preferences::shutdownWhenDownloadsComplete() const
 {
-    return value("Preferences/Downloads/AutoShutDownOnCompletion", false).toBool();
+    return value(u"Preferences/Downloads/AutoShutDownOnCompletion"_s, false);
 }
 
-void Preferences::setShutdownWhenDownloadsComplete(bool shutdown)
+void Preferences::setShutdownWhenDownloadsComplete(const bool shutdown)
 {
-    setValue("Preferences/Downloads/AutoShutDownOnCompletion", shutdown);
+    if (shutdown == shutdownWhenDownloadsComplete())
+        return;
+
+    setValue(u"Preferences/Downloads/AutoShutDownOnCompletion"_s, shutdown);
+}
+
+bool Preferences::rebootWhenDownloadsComplete() const
+{
+    return value(u"Preferences/Downloads/AutoRebootOnCompletion"_s, false);
+}
+
+void Preferences::setRebootWhenDownloadsComplete(const bool reboot)
+{
+    if (reboot == rebootWhenDownloadsComplete())
+        return;
+
+    setValue(u"Preferences/Downloads/AutoRebootOnCompletion"_s, reboot);
 }
 
 bool Preferences::suspendWhenDownloadsComplete() const
 {
-    return value("Preferences/Downloads/AutoSuspendOnCompletion", false).toBool();
+    return value(u"Preferences/Downloads/AutoSuspendOnCompletion"_s, false);
 }
 
-void Preferences::setSuspendWhenDownloadsComplete(bool suspend)
+void Preferences::setSuspendWhenDownloadsComplete(const bool suspend)
 {
-    setValue("Preferences/Downloads/AutoSuspendOnCompletion", suspend);
+    if (suspend == suspendWhenDownloadsComplete())
+        return;
+
+    setValue(u"Preferences/Downloads/AutoSuspendOnCompletion"_s, suspend);
 }
 
 bool Preferences::hibernateWhenDownloadsComplete() const
 {
-    return value("Preferences/Downloads/AutoHibernateOnCompletion", false).toBool();
+    return value(u"Preferences/Downloads/AutoHibernateOnCompletion"_s, false);
 }
 
-void Preferences::setHibernateWhenDownloadsComplete(bool hibernate)
+void Preferences::setHibernateWhenDownloadsComplete(const bool hibernate)
 {
-    setValue("Preferences/Downloads/AutoHibernateOnCompletion", hibernate);
+    if (hibernate == hibernateWhenDownloadsComplete())
+        return;
+
+    setValue(u"Preferences/Downloads/AutoHibernateOnCompletion"_s, hibernate);
 }
 
 bool Preferences::shutdownqBTWhenDownloadsComplete() const
 {
-    return value("Preferences/Downloads/AutoShutDownqBTOnCompletion", false).toBool();
+    return value(u"Preferences/Downloads/AutoShutDownqBTOnCompletion"_s, false);
 }
 
-void Preferences::setShutdownqBTWhenDownloadsComplete(bool shutdown)
+void Preferences::setShutdownqBTWhenDownloadsComplete(const bool shutdown)
 {
-    setValue("Preferences/Downloads/AutoShutDownqBTOnCompletion", shutdown);
+    if (shutdown == shutdownqBTWhenDownloadsComplete())
+        return;
+
+    setValue(u"Preferences/Downloads/AutoShutDownqBTOnCompletion"_s, shutdown);
 }
 
 bool Preferences::dontConfirmAutoExit() const
 {
-    return value("ShutdownConfirmDlg/DontConfirmAutoExit", false).toBool();
+    return value(u"ShutdownConfirmDlg/DontConfirmAutoExit"_s, false);
 }
 
-void Preferences::setDontConfirmAutoExit(bool dontConfirmAutoExit)
+void Preferences::setDontConfirmAutoExit(const bool dontConfirmAutoExit)
 {
-    setValue("ShutdownConfirmDlg/DontConfirmAutoExit", dontConfirmAutoExit);
+    if (dontConfirmAutoExit == this->dontConfirmAutoExit())
+        return;
+
+    setValue(u"ShutdownConfirmDlg/DontConfirmAutoExit"_s, dontConfirmAutoExit);
 }
 
 bool Preferences::recheckTorrentsOnCompletion() const
 {
-    return value("Preferences/Advanced/RecheckOnCompletion", false).toBool();
+    return value(u"Preferences/Advanced/RecheckOnCompletion"_s, false);
 }
 
-void Preferences::recheckTorrentsOnCompletion(bool recheck)
+void Preferences::recheckTorrentsOnCompletion(const bool recheck)
 {
-    setValue("Preferences/Advanced/RecheckOnCompletion", recheck);
+    if (recheck == recheckTorrentsOnCompletion())
+        return;
+
+    setValue(u"Preferences/Advanced/RecheckOnCompletion"_s, recheck);
 }
 
 bool Preferences::resolvePeerCountries() const
 {
-    return value("Preferences/Connection/ResolvePeerCountries", true).toBool();
+    return value(u"Preferences/Connection/ResolvePeerCountries"_s, false);
 }
 
-void Preferences::resolvePeerCountries(bool resolve)
+void Preferences::resolvePeerCountries(const bool resolve)
 {
-    setValue("Preferences/Connection/ResolvePeerCountries", resolve);
+    if (resolve == resolvePeerCountries())
+        return;
+
+    setValue(u"Preferences/Connection/ResolvePeerCountries"_s, resolve);
 }
 
 bool Preferences::resolvePeerHostNames() const
 {
-    return value("Preferences/Connection/ResolvePeerHostNames", false).toBool();
+    return value(u"Preferences/Connection/ResolvePeerHostNames"_s, false);
 }
 
-void Preferences::resolvePeerHostNames(bool resolve)
+void Preferences::resolvePeerHostNames(const bool resolve)
 {
-    setValue("Preferences/Connection/ResolvePeerHostNames", resolve);
-}
-
-#if (defined(Q_OS_UNIX) && !defined(Q_OS_MAC))
-bool Preferences::useSystemIconTheme() const
-{
-    return value("Preferences/Advanced/useSystemIconTheme", true).toBool();
-}
-
-void Preferences::useSystemIconTheme(bool enabled)
-{
-    setValue("Preferences/Advanced/useSystemIconTheme", enabled);
-}
-#endif
-
-bool Preferences::recursiveDownloadDisabled() const
-{
-    return value("Preferences/Advanced/DisableRecursiveDownload", false).toBool();
-}
-
-void Preferences::disableRecursiveDownload(bool disable)
-{
-    setValue("Preferences/Advanced/DisableRecursiveDownload", disable);
-}
-
-#ifdef Q_OS_WIN
-namespace
-{
-    enum REG_SEARCH_TYPE
-    {
-        USER,
-        SYSTEM_32BIT,
-        SYSTEM_64BIT
-    };
-
-    QStringList getRegSubkeys(HKEY handle)
-    {
-        QStringList keys;
-
-        DWORD cSubKeys = 0;
-        DWORD cMaxSubKeyLen = 0;
-        LONG res = ::RegQueryInfoKeyW(handle, NULL, NULL, NULL, &cSubKeys, &cMaxSubKeyLen, NULL, NULL, NULL, NULL, NULL, NULL);
-
-        if (res == ERROR_SUCCESS) {
-            ++cMaxSubKeyLen; // For null character
-            LPWSTR lpName = new WCHAR[cMaxSubKeyLen];
-            DWORD cName;
-
-            for (DWORD i = 0; i < cSubKeys; ++i) {
-                cName = cMaxSubKeyLen;
-                res = ::RegEnumKeyExW(handle, i, lpName, &cName, NULL, NULL, NULL, NULL);
-                if (res == ERROR_SUCCESS)
-                    keys.push_back(QString::fromWCharArray(lpName));
-            }
-
-            delete[] lpName;
-        }
-
-        return keys;
-    }
-
-    QString getRegValue(HKEY handle, const QString &name = QString())
-    {
-        QString result;
-
-        DWORD type = 0;
-        DWORD cbData = 0;
-        LPWSTR lpValueName = NULL;
-        if (!name.isEmpty()) {
-            lpValueName = new WCHAR[name.size() + 1];
-            name.toWCharArray(lpValueName);
-            lpValueName[name.size()] = 0;
-        }
-
-        // Discover the size of the value
-        ::RegQueryValueExW(handle, lpValueName, NULL, &type, NULL, &cbData);
-        DWORD cBuffer = (cbData / sizeof(WCHAR)) + 1;
-        LPWSTR lpData = new WCHAR[cBuffer];
-        LONG res = ::RegQueryValueExW(handle, lpValueName, NULL, &type, (LPBYTE)lpData, &cbData);
-        if (lpValueName)
-            delete[] lpValueName;
-
-        if (res == ERROR_SUCCESS) {
-            lpData[cBuffer - 1] = 0;
-            result = QString::fromWCharArray(lpData);
-        }
-        delete[] lpData;
-
-        return result;
-    }
-
-    QString pythonSearchReg(const REG_SEARCH_TYPE type)
-    {
-        HKEY hkRoot;
-        if (type == USER)
-            hkRoot = HKEY_CURRENT_USER;
-        else
-            hkRoot = HKEY_LOCAL_MACHINE;
-
-        REGSAM samDesired = KEY_READ;
-        if (type == SYSTEM_32BIT)
-            samDesired |= KEY_WOW64_32KEY;
-        else if (type == SYSTEM_64BIT)
-            samDesired |= KEY_WOW64_64KEY;
-
-        QString path;
-        LONG res = 0;
-        HKEY hkPythonCore;
-        res = ::RegOpenKeyExW(hkRoot, L"SOFTWARE\\Python\\PythonCore", 0, samDesired, &hkPythonCore);
-
-        if (res == ERROR_SUCCESS) {
-            QStringList versions = getRegSubkeys(hkPythonCore);
-            qDebug("Python versions nb: %d", versions.size());
-            versions.sort();
-
-            bool found = false;
-            while (!found && !versions.empty()) {
-                const QString version = versions.takeLast() + "\\InstallPath";
-                LPWSTR lpSubkey = new WCHAR[version.size() + 1];
-                version.toWCharArray(lpSubkey);
-                lpSubkey[version.size()] = 0;
-
-                HKEY hkInstallPath;
-                res = ::RegOpenKeyExW(hkPythonCore, lpSubkey, 0, samDesired, &hkInstallPath);
-                delete[] lpSubkey;
-
-                if (res == ERROR_SUCCESS) {
-                    qDebug("Detected possible Python v%s location", qUtf8Printable(version));
-                    path = getRegValue(hkInstallPath);
-                    ::RegCloseKey(hkInstallPath);
-
-                    if (!path.isEmpty() && QDir(path).exists("python.exe")) {
-                        qDebug("Found python.exe at %s", qUtf8Printable(path));
-                        found = true;
-                    }
-                }
-            }
-
-            if (!found)
-                path = QString();
-
-            ::RegCloseKey(hkPythonCore);
-        }
-
-        return path;
-    }
-}
-
-QString Preferences::getPythonPath()
-{
-    QString path = pythonSearchReg(USER);
-    if (!path.isEmpty())
-        return path;
-
-    path = pythonSearchReg(SYSTEM_32BIT);
-    if (!path.isEmpty())
-        return path;
-
-    path = pythonSearchReg(SYSTEM_64BIT);
-    if (!path.isEmpty())
-        return path;
-
-    // Fallback: Detect python from default locations
-    const QStringList dirs = QDir("C:/").entryList(QStringList("Python*"), QDir::Dirs, QDir::Name | QDir::Reversed);
-    foreach (const QString &dir, dirs) {
-        const QString path("C:/" + dir + "/");
-        if (QFile::exists(path + "python.exe"))
-            return path;
-    }
-
-    return QString();
-}
-
-bool Preferences::neverCheckFileAssoc() const
-{
-    return value("Preferences/Win32/NeverCheckFileAssocation", false).toBool();
-}
-
-void Preferences::setNeverCheckFileAssoc(bool check)
-{
-    setValue("Preferences/Win32/NeverCheckFileAssocation", check);
-}
-
-bool Preferences::isTorrentFileAssocSet()
-{
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Classes", QSettings::NativeFormat);
-    if (settings.value(".torrent/Default").toString() != "qBittorrent") {
-        qDebug(".torrent != qBittorrent");
-        return false;
-    }
-
-    return true;
-}
-
-bool Preferences::isMagnetLinkAssocSet()
-{
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Classes", QSettings::NativeFormat);
-
-    // Check magnet link assoc
-    const QString shellCommand = Utils::Fs::toNativePath(settings.value("magnet/shell/open/command/Default", "").toString());
-
-    const QRegularExpressionMatch exeRegMatch = QRegularExpression("\"([^\"]+)\".*").match(shellCommand);
-    if (!exeRegMatch.hasMatch())
-        return false;
-
-    const QString assocExe = exeRegMatch.captured(1);
-    if (assocExe.compare(Utils::Fs::toNativePath(qApp->applicationFilePath()), Qt::CaseInsensitive) != 0)
-        return false;
-
-    return true;
-}
-
-void Preferences::setTorrentFileAssoc(bool set)
-{
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Classes", QSettings::NativeFormat);
-
-    // .Torrent association
-    if (set) {
-        QString oldProgId = settings.value(".torrent/Default").toString();
-        if (!oldProgId.isEmpty() && (oldProgId != "qBittorrent"))
-            settings.setValue(".torrent/OpenWithProgids/" + oldProgId, "");
-        settings.setValue(".torrent/Default", "qBittorrent");
-    }
-    else if (isTorrentFileAssocSet()) {
-        settings.setValue(".torrent/Default", "");
-    }
-
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
-}
-
-void Preferences::setMagnetLinkAssoc(bool set)
-{
-    QSettings settings("HKEY_CURRENT_USER\\Software\\Classes", QSettings::NativeFormat);
-
-    // Magnet association
-    if (set) {
-        const QString commandStr = "\"" + qApp->applicationFilePath() + "\" \"%1\"";
-        const QString iconStr = "\"" + qApp->applicationFilePath() + "\",1";
-
-        settings.setValue("magnet/Default", "URL:Magnet link");
-        settings.setValue("magnet/Content Type", "application/x-magnet");
-        settings.setValue("magnet/URL Protocol", "");
-        settings.setValue("magnet/DefaultIcon/Default", Utils::Fs::toNativePath(iconStr));
-        settings.setValue("magnet/shell/Default", "open");
-        settings.setValue("magnet/shell/open/command/Default", Utils::Fs::toNativePath(commandStr));
-    }
-    else if (isMagnetLinkAssocSet()) {
-        settings.remove("magnet");
-    }
-
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, 0, 0);
-}
-#endif
-
-#ifdef Q_OS_MAC
-namespace
-{
-    CFStringRef torrentExtension = CFSTR("torrent");
-    CFStringRef magnetUrlScheme = CFSTR("magnet");
-}
-
-bool Preferences::isTorrentFileAssocSet()
-{
-    bool isSet = false;
-    CFStringRef torrentId = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, torrentExtension, NULL);
-    if (torrentId != NULL) {
-        CFStringRef defaultHandlerId = LSCopyDefaultRoleHandlerForContentType(torrentId, kLSRolesViewer);
-        if (defaultHandlerId != NULL) {
-            CFStringRef myBundleId = CFBundleGetIdentifier(CFBundleGetMainBundle());
-            isSet = CFStringCompare(myBundleId, defaultHandlerId, 0) == kCFCompareEqualTo;
-            CFRelease(defaultHandlerId);
-        }
-        CFRelease(torrentId);
-    }
-    return isSet;
-}
-
-bool Preferences::isMagnetLinkAssocSet()
-{
-    bool isSet = false;
-    CFStringRef defaultHandlerId = LSCopyDefaultHandlerForURLScheme(magnetUrlScheme);
-    if (defaultHandlerId != NULL) {
-        CFStringRef myBundleId = CFBundleGetIdentifier(CFBundleGetMainBundle());
-        isSet = CFStringCompare(myBundleId, defaultHandlerId, 0) == kCFCompareEqualTo;
-        CFRelease(defaultHandlerId);
-    }
-    return isSet;
-}
-
-void Preferences::setTorrentFileAssoc()
-{
-    if (isTorrentFileAssocSet())
+    if (resolve == resolvePeerHostNames())
         return;
-    CFStringRef torrentId = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, torrentExtension, NULL);
-    if (torrentId != NULL) {
-        CFStringRef myBundleId = CFBundleGetIdentifier(CFBundleGetMainBundle());
-        LSSetDefaultRoleHandlerForContentType(torrentId, kLSRolesViewer, myBundleId);
-        CFRelease(torrentId);
-    }
+
+    setValue(u"Preferences/Connection/ResolvePeerHostNames"_s, resolve);
 }
 
-void Preferences::setMagnetLinkAssoc()
+#if (defined(Q_OS_UNIX) && !defined(Q_OS_MACOS))
+bool Preferences::useSystemIcons() const
 {
-    if (isMagnetLinkAssocSet())
+    return value(u"Preferences/Advanced/useSystemIconTheme"_s, false);
+}
+
+void Preferences::useSystemIcons(const bool enabled)
+{
+    if (enabled == useSystemIcons())
         return;
-    CFStringRef myBundleId = CFBundleGetIdentifier(CFBundleGetMainBundle());
-    LSSetDefaultHandlerForURLScheme(magnetUrlScheme, myBundleId);
+
+    setValue(u"Preferences/Advanced/useSystemIconTheme"_s, enabled);
 }
 #endif
+
+bool Preferences::isRecursiveDownloadEnabled() const
+{
+    return !value(u"Preferences/Advanced/DisableRecursiveDownload"_s, false);
+}
+
+void Preferences::setRecursiveDownloadEnabled(const bool enable)
+{
+    if (enable == isRecursiveDownloadEnabled())
+        return;
+
+    setValue(u"Preferences/Advanced/DisableRecursiveDownload"_s, !enable);
+}
 
 int Preferences::getTrackerPort() const
 {
-    return value("Preferences/Advanced/trackerPort", 9000).toInt();
+    return value<int>(u"Preferences/Advanced/trackerPort"_s, 9000);
 }
 
-void Preferences::setTrackerPort(int port)
+void Preferences::setTrackerPort(const int port)
 {
-    setValue("Preferences/Advanced/trackerPort", port);
+    if (port == getTrackerPort())
+        return;
+
+    setValue(u"Preferences/Advanced/trackerPort"_s, port);
 }
 
-#if defined(Q_OS_WIN) || defined(Q_OS_MAC)
+bool Preferences::isTrackerPortForwardingEnabled() const
+{
+    return value(u"Preferences/Advanced/trackerPortForwarding"_s, false);
+}
+
+void Preferences::setTrackerPortForwardingEnabled(const bool enabled)
+{
+    if (enabled == isTrackerPortForwardingEnabled())
+        return;
+
+    setValue(u"Preferences/Advanced/trackerPortForwarding"_s, enabled);
+}
+
+bool Preferences::isMarkOfTheWebEnabled() const
+{
+    return value(u"Preferences/Advanced/markOfTheWeb"_s, true);
+}
+
+void Preferences::setMarkOfTheWebEnabled(const bool enabled)
+{
+    if (enabled == isMarkOfTheWebEnabled())
+        return;
+
+    setValue(u"Preferences/Advanced/markOfTheWeb"_s, enabled);
+}
+
+bool Preferences::isIgnoreSSLErrors() const
+{
+    return value(u"Preferences/Advanced/IgnoreSSLErrors"_s, false);
+}
+
+void Preferences::setIgnoreSSLErrors(const bool enabled)
+{
+    if (enabled == isIgnoreSSLErrors())
+        return;
+
+    setValue(u"Preferences/Advanced/IgnoreSSLErrors"_s, enabled);
+}
+
+Path Preferences::getPythonExecutablePath() const
+{
+    return value(u"Preferences/Search/pythonExecutablePath"_s, Path());
+}
+
+void Preferences::setPythonExecutablePath(const Path &path)
+{
+    if (path == getPythonExecutablePath())
+        return;
+
+    setValue(u"Preferences/Search/pythonExecutablePath"_s, path);
+}
+
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 bool Preferences::isUpdateCheckEnabled() const
 {
-    return value("Preferences/Advanced/updateCheck", true).toBool();
+    return value(u"Preferences/Advanced/updateCheck"_s, true);
 }
 
-void Preferences::setUpdateCheckEnabled(bool enabled)
+void Preferences::setUpdateCheckEnabled(const bool enabled)
 {
-    setValue("Preferences/Advanced/updateCheck", enabled);
+    if (enabled == isUpdateCheckEnabled())
+        return;
+
+    setValue(u"Preferences/Advanced/updateCheck"_s, enabled);
+}
+#endif
+
+#ifdef Q_OS_MACOS
+bool Preferences::isSpeedInDockEnabled() const
+{
+    return value(u"Preferences/Desktop/ShowSpeedInDock"_s, true);
+}
+
+void Preferences::setSpeedInDockEnabled(const bool enabled)
+{
+    if (enabled == isSpeedInDockEnabled())
+        return;
+
+    setValue(u"Preferences/Desktop/ShowSpeedInDock"_s, enabled);
+}
+
+bool Preferences::isMacOSMenuBarIconEnabled() const
+{
+    return value(u"Preferences/Desktop/ShowMacOSMenuBarIcon"_s, true);
+}
+
+void Preferences::setMacOSMenuBarIconEnabled(const bool enabled)
+{
+    if (enabled == isMacOSMenuBarIconEnabled())
+        return;
+
+    setValue(u"Preferences/Desktop/ShowMacOSMenuBarIcon"_s, enabled);
 }
 #endif
 
 bool Preferences::confirmTorrentDeletion() const
 {
-    return value("Preferences/Advanced/confirmTorrentDeletion", true).toBool();
+    return value(u"Preferences/Advanced/confirmTorrentDeletion"_s, true);
 }
 
-void Preferences::setConfirmTorrentDeletion(bool enabled)
+void Preferences::setConfirmTorrentDeletion(const bool enabled)
 {
-    setValue("Preferences/Advanced/confirmTorrentDeletion", enabled);
+    if (enabled == confirmTorrentDeletion())
+        return;
+
+    setValue(u"Preferences/Advanced/confirmTorrentDeletion"_s, enabled);
 }
 
 bool Preferences::confirmTorrentRecheck() const
 {
-    return value("Preferences/Advanced/confirmTorrentRecheck", true).toBool();
+    return value(u"Preferences/Advanced/confirmTorrentRecheck"_s, true);
 }
 
-void Preferences::setConfirmTorrentRecheck(bool enabled)
+void Preferences::setConfirmTorrentRecheck(const bool enabled)
 {
-    setValue("Preferences/Advanced/confirmTorrentRecheck", enabled);
+    if (enabled == confirmTorrentRecheck())
+        return;
+
+    setValue(u"Preferences/Advanced/confirmTorrentRecheck"_s, enabled);
 }
 
 bool Preferences::confirmRemoveAllTags() const
 {
-    return value("Preferences/Advanced/confirmRemoveAllTags", true).toBool();
+    return value(u"Preferences/Advanced/confirmRemoveAllTags"_s, true);
 }
 
-void Preferences::setConfirmRemoveAllTags(bool enabled)
+void Preferences::setConfirmRemoveAllTags(const bool enabled)
 {
-    setValue("Preferences/Advanced/confirmRemoveAllTags", enabled);
+    if (enabled == confirmRemoveAllTags())
+        return;
+
+    setValue(u"Preferences/Advanced/confirmRemoveAllTags"_s, enabled);
 }
 
-#ifndef Q_OS_MAC
-TrayIcon::Style Preferences::trayIconStyle() const
+bool Preferences::confirmMergeTrackers() const
 {
-    return TrayIcon::Style(value("Preferences/Advanced/TrayIconStyle", TrayIcon::NORMAL).toInt());
+    return value(u"GUI/ConfirmActions/MergeTrackers"_s, true);
 }
 
-void Preferences::setTrayIconStyle(TrayIcon::Style style)
+void Preferences::setConfirmMergeTrackers(const bool enabled)
 {
-    setValue("Preferences/Advanced/TrayIconStyle", style);
+    if (enabled == confirmMergeTrackers())
+        return;
+
+    setValue(u"GUI/ConfirmActions/MergeTrackers"_s, enabled);
 }
-#endif
+
+bool Preferences::confirmRemoveTrackerFromAllTorrents() const
+{
+    return value(u"GUI/ConfirmActions/RemoveTrackerFromAllTorrents"_s, true);
+}
+
+void Preferences::setConfirmRemoveTrackerFromAllTorrents(const bool enabled)
+{
+    if (enabled == confirmRemoveTrackerFromAllTorrents())
+        return;
+
+    setValue(u"GUI/ConfirmActions/RemoveTrackerFromAllTorrents"_s, enabled);
+}
 
 // Stuff that don't appear in the Options GUI but are saved
 // in the same file.
 
 QDateTime Preferences::getDNSLastUpd() const
 {
-    return value("DNSUpdater/lastUpdateTime").toDateTime();
+    return value<QDateTime>(u"DNSUpdater/lastUpdateTime"_s);
 }
 
 void Preferences::setDNSLastUpd(const QDateTime &date)
 {
-    setValue("DNSUpdater/lastUpdateTime", date);
+    if (date == getDNSLastUpd())
+        return;
+
+    setValue(u"DNSUpdater/lastUpdateTime"_s, date);
 }
 
 QString Preferences::getDNSLastIP() const
 {
-    return value("DNSUpdater/lastIP").toString();
+    return value<QString>(u"DNSUpdater/lastIP"_s);
 }
 
 void Preferences::setDNSLastIP(const QString &ip)
 {
-    setValue("DNSUpdater/lastIP", ip);
-}
+    if (ip == getDNSLastIP())
+        return;
 
-bool Preferences::getAcceptedLegal() const
-{
-    return value("LegalNotice/Accepted", false).toBool();
-}
-
-void Preferences::setAcceptedLegal(const bool accepted)
-{
-    setValue("LegalNotice/Accepted", accepted);
+    setValue(u"DNSUpdater/lastIP"_s, ip);
 }
 
 QByteArray Preferences::getMainGeometry() const
 {
-    return value("MainWindow/geometry").toByteArray();
+    return value<QByteArray>(u"MainWindow/geometry"_s);
 }
 
 void Preferences::setMainGeometry(const QByteArray &geometry)
 {
-    setValue("MainWindow/geometry", geometry);
+    if (geometry == getMainGeometry())
+        return;
+
+    setValue(u"MainWindow/geometry"_s, geometry);
 }
 
-QByteArray Preferences::getMainVSplitterState() const
+bool Preferences::isFiltersSidebarVisible() const
 {
-    return value("MainWindow/qt5/vsplitterState").toByteArray();
+    return value(u"GUI/MainWindow/FiltersSidebarVisible"_s, true);
 }
 
-void Preferences::setMainVSplitterState(const QByteArray &state)
+void Preferences::setFiltersSidebarVisible(const bool value)
 {
-    setValue("MainWindow/qt5/vsplitterState", state);
+    if (value == isFiltersSidebarVisible())
+        return;
+
+    setValue(u"GUI/MainWindow/FiltersSidebarVisible"_s, value);
 }
 
-QString Preferences::getMainLastDir() const
+int Preferences::getFiltersSidebarWidth() const
 {
-    return value("MainWindowLastDir", QDir::homePath()).toString();
+    return value(u"GUI/MainWindow/FiltersSidebarWidth"_s, 120);
 }
 
-void Preferences::setMainLastDir(const QString &path)
+void Preferences::setFiltersSidebarWidth(const int value)
 {
-    setValue("MainWindowLastDir", path);
+    if (value == getFiltersSidebarWidth())
+        return;
+
+    setValue(u"GUI/MainWindow/FiltersSidebarWidth"_s, value);
 }
 
-QSize Preferences::getPrefSize() const
+Path Preferences::getMainLastDir() const
 {
-    return value("Preferences/State/size").toSize();
+    return value(u"MainWindow/LastDir"_s, Utils::Fs::homePath());
 }
 
-void Preferences::setPrefSize(const QSize &size)
+void Preferences::setMainLastDir(const Path &path)
 {
-    setValue("Preferences/State/size", size);
-}
+    if (path == getMainLastDir())
+        return;
 
-QStringList Preferences::getPrefHSplitterSizes() const
-{
-    return value("Preferences/State/hSplitterSizes").toStringList();
-}
-
-void Preferences::setPrefHSplitterSizes(const QStringList &sizes)
-{
-    setValue("Preferences/State/hSplitterSizes", sizes);
+    setValue(u"MainWindow/LastDir"_s, path);
 }
 
 QByteArray Preferences::getPeerListState() const
 {
-    return value("TorrentProperties/Peers/qt5/PeerListState").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/TorrentProperties/PeerListState"_s);
 }
 
 void Preferences::setPeerListState(const QByteArray &state)
 {
-    setValue("TorrentProperties/Peers/qt5/PeerListState", state);
+    if (state == getPeerListState())
+        return;
+
+    setValue(u"GUI/Qt6/TorrentProperties/PeerListState"_s, state);
 }
 
 QString Preferences::getPropSplitterSizes() const
 {
-    return value("TorrentProperties/SplitterSizes").toString();
+    return value<QString>(u"TorrentProperties/SplitterSizes"_s);
 }
 
 void Preferences::setPropSplitterSizes(const QString &sizes)
 {
-    setValue("TorrentProperties/SplitterSizes", sizes);
+    if (sizes == getPropSplitterSizes())
+        return;
+
+    setValue(u"TorrentProperties/SplitterSizes"_s, sizes);
 }
 
 QByteArray Preferences::getPropFileListState() const
 {
-    return value("TorrentProperties/qt5/FilesListState").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/TorrentProperties/FilesListState"_s);
 }
 
 void Preferences::setPropFileListState(const QByteArray &state)
 {
-    setValue("TorrentProperties/qt5/FilesListState", state);
+    if (state == getPropFileListState())
+        return;
+
+    setValue(u"GUI/Qt6/TorrentProperties/FilesListState"_s, state);
 }
 
 int Preferences::getPropCurTab() const
 {
-    return value("TorrentProperties/CurrentTab", -1).toInt();
+    return value<int>(u"TorrentProperties/CurrentTab"_s, -1);
 }
 
-void Preferences::setPropCurTab(const int &tab)
+void Preferences::setPropCurTab(const int tab)
 {
-    setValue("TorrentProperties/CurrentTab", tab);
+    if (tab == getPropCurTab())
+        return;
+
+    setValue(u"TorrentProperties/CurrentTab"_s, tab);
 }
 
 bool Preferences::getPropVisible() const
 {
-    return value("TorrentProperties/Visible", false).toBool();
+    return value(u"TorrentProperties/Visible"_s, false);
 }
 
 void Preferences::setPropVisible(const bool visible)
 {
-    setValue("TorrentProperties/Visible", visible);
+    if (visible == getPropVisible())
+        return;
+
+    setValue(u"TorrentProperties/Visible"_s, visible);
 }
 
-QByteArray Preferences::getPropTrackerListState() const
+QByteArray Preferences::getTrackerListState() const
 {
-    return value("TorrentProperties/Trackers/qt5/TrackerListState").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/TorrentProperties/TrackerListState"_s);
 }
 
-void Preferences::setPropTrackerListState(const QByteArray &state)
+void Preferences::setTrackerListState(const QByteArray &state)
 {
-    setValue("TorrentProperties/Trackers/qt5/TrackerListState", state);
-}
+    if (state == getTrackerListState())
+        return;
 
-QSize Preferences::getRssGeometrySize() const
-{
-    return value("RssFeedDownloader/geometrySize").toSize();
-}
-
-void Preferences::setRssGeometrySize(const QSize &geometry)
-{
-    setValue("RssFeedDownloader/geometrySize", geometry);
-}
-
-QByteArray Preferences::getRssHSplitterSizes() const
-{
-    return value("RssFeedDownloader/qt5/hsplitterSizes").toByteArray();
-}
-
-void Preferences::setRssHSplitterSizes(const QByteArray &sizes)
-{
-    setValue("RssFeedDownloader/qt5/hsplitterSizes", sizes);
+    setValue(u"GUI/Qt6/TorrentProperties/TrackerListState"_s, state);
 }
 
 QStringList Preferences::getRssOpenFolders() const
 {
-    return value("GUI/RSSWidget/OpenedFolders").toStringList();
+    return value<QStringList>(u"GUI/RSSWidget/OpenedFolders"_s);
 }
 
 void Preferences::setRssOpenFolders(const QStringList &folders)
 {
-    setValue("GUI/RSSWidget/OpenedFolders", folders);
+    if (folders == getRssOpenFolders())
+        return;
+
+    setValue(u"GUI/RSSWidget/OpenedFolders"_s, folders);
+}
+
+QByteArray Preferences::getRssFeedListState() const
+{
+    return value<QByteArray>(u"GUI/Qt6/RSSWidget/FeedListState"_s);
+}
+
+void Preferences::setRssFeedListState(const QByteArray &state)
+{
+    if (state == getRssFeedListState())
+        return;
+
+    setValue(u"GUI/Qt6/RSSWidget/FeedListState"_s, state);
 }
 
 QByteArray Preferences::getRssSideSplitterState() const
 {
-    return value("GUI/RSSWidget/qt5/splitter_h").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/RSSWidget/SideSplitterState"_s);
 }
 
 void Preferences::setRssSideSplitterState(const QByteArray &state)
 {
-    setValue("GUI/RSSWidget/qt5/splitter_h", state);
+    if (state == getRssSideSplitterState())
+        return;
+
+    setValue(u"GUI/Qt6/RSSWidget/SideSplitterState"_s, state);
 }
 
 QByteArray Preferences::getRssMainSplitterState() const
 {
-    return value("GUI/RSSWidget/qt5/splitterMain").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/RSSWidget/MainSplitterState"_s);
 }
 
 void Preferences::setRssMainSplitterState(const QByteArray &state)
 {
-    setValue("GUI/RSSWidget/qt5/splitterMain", state);
+    if (state == getRssMainSplitterState())
+        return;
+
+    setValue(u"GUI/Qt6/RSSWidget/MainSplitterState"_s, state);
 }
 
 QByteArray Preferences::getSearchTabHeaderState() const
 {
-    return value("SearchTab/qt5/HeaderState").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/SearchTab/HeaderState"_s);
 }
 
 void Preferences::setSearchTabHeaderState(const QByteArray &state)
 {
-    setValue("SearchTab/qt5/HeaderState", state);
+    if (state == getSearchTabHeaderState())
+        return;
+
+    setValue(u"GUI/Qt6/SearchTab/HeaderState"_s, state);
+}
+
+bool Preferences::getRegexAsFilteringPatternForSearchJob() const
+{
+    return value(u"SearchTab/UseRegexAsFilteringPattern"_s, false);
+}
+
+void Preferences::setRegexAsFilteringPatternForSearchJob(const bool checked)
+{
+    if (checked == getRegexAsFilteringPatternForSearchJob())
+        return;
+
+    setValue(u"SearchTab/UseRegexAsFilteringPattern"_s, checked);
 }
 
 QStringList Preferences::getSearchEngDisabled() const
 {
-    return value("SearchEngines/disabledEngines").toStringList();
+    return value<QStringList>(u"SearchEngines/disabledEngines"_s);
 }
 
 void Preferences::setSearchEngDisabled(const QStringList &engines)
 {
-    setValue("SearchEngines/disabledEngines", engines);
+    if (engines == getSearchEngDisabled())
+        return;
+
+    setValue(u"SearchEngines/disabledEngines"_s, engines);
 }
 
 QString Preferences::getTorImportLastContentDir() const
 {
-    return value("TorrentImport/LastContentDir", QDir::homePath()).toString();
+    return value(u"TorrentImport/LastContentDir"_s, QDir::homePath());
 }
 
 void Preferences::setTorImportLastContentDir(const QString &path)
 {
-    setValue("TorrentImport/LastContentDir", path);
+    if (path == getTorImportLastContentDir())
+        return;
+
+    setValue(u"TorrentImport/LastContentDir"_s, path);
 }
 
 QByteArray Preferences::getTorImportGeometry() const
 {
-    return value("TorrentImportDlg/dimensions").toByteArray();
+    return value<QByteArray>(u"TorrentImportDlg/dimensions"_s);
 }
 
 void Preferences::setTorImportGeometry(const QByteArray &geometry)
 {
-    setValue("TorrentImportDlg/dimensions", geometry);
+    if (geometry == getTorImportGeometry())
+        return;
+
+    setValue(u"TorrentImportDlg/dimensions"_s, geometry);
 }
 
 bool Preferences::getStatusFilterState() const
 {
-    return value("TransferListFilters/statusFilterState", true).toBool();
+    return value(u"TransferListFilters/statusFilterState"_s, true);
 }
 
 void Preferences::setStatusFilterState(const bool checked)
 {
-    setValue("TransferListFilters/statusFilterState", checked);
+    if (checked == getStatusFilterState())
+        return;
+
+    setValue(u"TransferListFilters/statusFilterState"_s, checked);
 }
 
 bool Preferences::getCategoryFilterState() const
 {
-    return value("TransferListFilters/CategoryFilterState", true).toBool();
+    return value(u"TransferListFilters/CategoryFilterState"_s, true);
 }
 
 void Preferences::setCategoryFilterState(const bool checked)
 {
-    setValue("TransferListFilters/CategoryFilterState", checked);
+    if (checked == getCategoryFilterState())
+        return;
+
+    setValue(u"TransferListFilters/CategoryFilterState"_s, checked);
 }
 
 bool Preferences::getTagFilterState() const
 {
-    return value("TransferListFilters/TagFilterState", true).toBool();
+    return value(u"TransferListFilters/TagFilterState"_s, true);
 }
 
 void Preferences::setTagFilterState(const bool checked)
 {
-    setValue("TransferListFilters/TagFilterState", checked);
+    if (checked == getTagFilterState())
+        return;
+
+    setValue(u"TransferListFilters/TagFilterState"_s, checked);
 }
 
 bool Preferences::getTrackerFilterState() const
 {
-    return value("TransferListFilters/trackerFilterState", true).toBool();
+    return value(u"TransferListFilters/trackerFilterState"_s, true);
 }
 
 void Preferences::setTrackerFilterState(const bool checked)
 {
-    setValue("TransferListFilters/trackerFilterState", checked);
+    if (checked == getTrackerFilterState())
+        return;
+
+    setValue(u"TransferListFilters/trackerFilterState"_s, checked);
+}
+
+bool Preferences::getTrackerStatusFilterState() const
+{
+    return value(u"TransferListFilters/TrackerStatusFilterState"_s, true);
+}
+
+void Preferences::setTrackerStatusFilterState(const bool checked)
+{
+    if (checked == getTrackerStatusFilterState())
+        return;
+
+    setValue(u"TransferListFilters/TrackerStatusFilterState"_s, checked);
+}
+
+bool Preferences::useSeparateTrackerStatusFilter() const
+{
+    return value(u"TransferListFilters/SeparateTrackerStatusFilter"_s, false);
+}
+
+void Preferences::setUseSeparateTrackerStatusFilter(const bool value)
+{
+    if (value == useSeparateTrackerStatusFilter())
+        return;
+
+    setValue(u"TransferListFilters/SeparateTrackerStatusFilter"_s, value);
 }
 
 int Preferences::getTransSelFilter() const
 {
-    return value("TransferListFilters/selectedFilterIndex", 0).toInt();
+    return value<int>(u"TransferListFilters/selectedFilterIndex"_s, 0);
 }
 
-void Preferences::setTransSelFilter(const int &index)
+void Preferences::setTransSelFilter(const int index)
 {
-    setValue("TransferListFilters/selectedFilterIndex", index);
+    if (index == getTransSelFilter())
+        return;
+
+    setValue(u"TransferListFilters/selectedFilterIndex"_s, index);
+}
+
+bool Preferences::getHideZeroStatusFilters() const
+{
+    return value<bool>(u"TransferListFilters/HideZeroStatusFilters"_s, false);
+}
+
+void Preferences::setHideZeroStatusFilters(const bool hide)
+{
+    if (hide == getHideZeroStatusFilters())
+        return;
+
+    setValue(u"TransferListFilters/HideZeroStatusFilters"_s, hide);
 }
 
 QByteArray Preferences::getTransHeaderState() const
 {
-    return value("TransferList/qt5/HeaderState").toByteArray();
+    return value<QByteArray>(u"GUI/Qt6/TransferList/HeaderState"_s);
 }
 
 void Preferences::setTransHeaderState(const QByteArray &state)
 {
-    setValue("TransferList/qt5/HeaderState", state);
+    if (state == getTransHeaderState())
+        return;
+
+    setValue(u"GUI/Qt6/TransferList/HeaderState"_s, state);
+}
+
+bool Preferences::getRegexAsFilteringPatternForTransferList() const
+{
+    return value(u"TransferList/UseRegexAsFilteringPattern"_s, false);
+}
+
+void Preferences::setRegexAsFilteringPatternForTransferList(const bool checked)
+{
+    if (checked == getRegexAsFilteringPatternForTransferList())
+        return;
+
+    setValue(u"TransferList/UseRegexAsFilteringPattern"_s, checked);
 }
 
 // From old RssSettings class
 bool Preferences::isRSSWidgetEnabled() const
 {
-    return value("GUI/RSSWidget/Enabled", false).toBool();
+    return value(u"GUI/RSSWidget/Enabled"_s, false);
 }
 
 void Preferences::setRSSWidgetVisible(const bool enabled)
 {
-    setValue("GUI/RSSWidget/Enabled", enabled);
+    if (enabled == isRSSWidgetEnabled())
+        return;
+
+    setValue(u"GUI/RSSWidget/Enabled"_s, enabled);
 }
 
 int Preferences::getToolbarTextPosition() const
 {
-    return value("Toolbar/textPosition", -1).toInt();
+    return value<int>(u"Toolbar/textPosition"_s, -1);
 }
 
 void Preferences::setToolbarTextPosition(const int position)
 {
-    setValue("Toolbar/textPosition", position);
+    if (position == getToolbarTextPosition())
+        return;
+
+    setValue(u"Toolbar/textPosition"_s, position);
 }
 
 QList<QNetworkCookie> Preferences::getNetworkCookies() const
 {
+    const auto rawCookies = value<QStringList>(u"Network/Cookies"_s);
     QList<QNetworkCookie> cookies;
-    QStringList rawCookies = value("Network/Cookies").toStringList();
-    foreach (const QString &rawCookie, rawCookies)
+    cookies.reserve(rawCookies.size());
+    for (const QString &rawCookie : rawCookies)
         cookies << QNetworkCookie::parseCookies(rawCookie.toUtf8());
-
     return cookies;
 }
 
 void Preferences::setNetworkCookies(const QList<QNetworkCookie> &cookies)
 {
     QStringList rawCookies;
-    foreach (const QNetworkCookie &cookie, cookies)
-        rawCookies << cookie.toRawForm();
+    rawCookies.reserve(cookies.size());
+    for (const QNetworkCookie &cookie : cookies)
+        rawCookies << QString::fromLatin1(cookie.toRawForm());
+    setValue(u"Network/Cookies"_s, rawCookies);
+}
 
-    setValue("Network/Cookies", rawCookies);
+bool Preferences::useProxyForBT() const
+{
+    return value<bool>(u"Network/Proxy/Profiles/BitTorrent"_s);
+}
+
+void Preferences::setUseProxyForBT(const bool value)
+{
+    if (value == useProxyForBT())
+        return;
+
+    setValue(u"Network/Proxy/Profiles/BitTorrent"_s, value);
+}
+
+bool Preferences::useProxyForRSS() const
+{
+    return value<bool>(u"Network/Proxy/Profiles/RSS"_s);
+}
+
+void Preferences::setUseProxyForRSS(const bool value)
+{
+    if (value == useProxyForRSS())
+        return;
+
+    setValue(u"Network/Proxy/Profiles/RSS"_s, value);
+}
+
+bool Preferences::useProxyForGeneralPurposes() const
+{
+    return value<bool>(u"Network/Proxy/Profiles/Misc"_s);
+}
+
+void Preferences::setUseProxyForGeneralPurposes(const bool value)
+{
+    if (value == useProxyForGeneralPurposes())
+        return;
+
+    setValue(u"Network/Proxy/Profiles/Misc"_s, value);
+}
+
+bool Preferences::isSpeedWidgetEnabled() const
+{
+    return value(u"SpeedWidget/Enabled"_s, true);
+}
+
+void Preferences::setSpeedWidgetEnabled(const bool enabled)
+{
+    if (enabled == isSpeedWidgetEnabled())
+        return;
+
+    setValue(u"SpeedWidget/Enabled"_s, enabled);
 }
 
 int Preferences::getSpeedWidgetPeriod() const
 {
-    return value("SpeedWidget/period", 1).toInt();
+    return value<int>(u"SpeedWidget/period"_s, 1);
 }
 
 void Preferences::setSpeedWidgetPeriod(const int period)
 {
-    setValue("SpeedWidget/period", period);
+    if (period == getSpeedWidgetPeriod())
+        return;
+
+    setValue(u"SpeedWidget/period"_s, period);
 }
 
-bool Preferences::getSpeedWidgetGraphEnable(int id) const
+bool Preferences::getSpeedWidgetGraphEnable(const int id) const
 {
     // UP and DOWN graphs enabled by default
-    return value("SpeedWidget/graph_enable_" + QString::number(id), (id == 0 || id == 1)).toBool();
+    return value(u"SpeedWidget/graph_enable_%1"_s.arg(id), ((id == 0) || (id == 1)));
 }
 
-void Preferences::setSpeedWidgetGraphEnable(int id, const bool enable)
+void Preferences::setSpeedWidgetGraphEnable(const int id, const bool enable)
 {
-    setValue("SpeedWidget/graph_enable_" + QString::number(id), enable);
+    if (enable == getSpeedWidgetGraphEnable(id))
+        return;
+
+    setValue(u"SpeedWidget/graph_enable_%1"_s.arg(id), enable);
 }
 
-void Preferences::upgrade()
+bool Preferences::isAddNewTorrentDialogEnabled() const
 {
-    QStringList labels = value("TransferListFilters/customLabels").toStringList();
-    if (!labels.isEmpty()) {
-        QVariantMap categories = value("BitTorrent/Session/Categories").toMap();
-        foreach (const QString &label, labels) {
-            if (!categories.contains(label))
-                categories[label] = "";
-        }
-        setValue("BitTorrent/Session/Categories", categories);
-        SettingsStorage::instance()->removeValue("TransferListFilters/customLabels");
-    }
+    return value(u"AddNewTorrentDialog/Enabled"_s, true);
+}
 
-    SettingsStorage::instance()->removeValue("Preferences/Downloads/AppendLabel");
+void Preferences::setAddNewTorrentDialogEnabled(const bool value)
+{
+    if (value == isAddNewTorrentDialogEnabled())
+        return;
+
+    setValue(u"AddNewTorrentDialog/Enabled"_s, value);
+}
+
+bool Preferences::isAddNewTorrentDialogTopLevel() const
+{
+    return value(u"AddNewTorrentDialog/TopLevel"_s, true);
+}
+
+void Preferences::setAddNewTorrentDialogTopLevel(const bool value)
+{
+    if (value == isAddNewTorrentDialogTopLevel())
+        return;
+
+    setValue(u"AddNewTorrentDialog/TopLevel"_s, value);
+}
+
+int Preferences::addNewTorrentDialogSavePathHistoryLength() const
+{
+    const int defaultHistoryLength = 8;
+
+    const int val = value(u"AddNewTorrentDialog/SavePathHistoryLength"_s, defaultHistoryLength);
+    return std::clamp(val, 0, 99);
+}
+
+void Preferences::setAddNewTorrentDialogSavePathHistoryLength(const int value)
+{
+    const int clampedValue = std::clamp(value, 0, 99);
+    const int oldValue = addNewTorrentDialogSavePathHistoryLength();
+    if (clampedValue == oldValue)
+        return;
+
+    setValue(u"AddNewTorrentDialog/SavePathHistoryLength"_s, clampedValue);
+}
+
+bool Preferences::isAddNewTorrentDialogAttached() const
+{
+    return value(u"AddNewTorrentDialog/Attached"_s, false);
+}
+
+void Preferences::setAddNewTorrentDialogAttached(const bool attached)
+{
+    if (attached == isAddNewTorrentDialogAttached())
+        return;
+
+    setValue(u"AddNewTorrentDialog/Attached"_s, attached);
 }
 
 void Preferences::apply()

@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2013  sledgehammer999 <sledgehammer999@qbittorrent.org>
+ * Copyright (C) 2025  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2013  sledgehammer999 <hammered999@gmail.com>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -26,14 +27,14 @@
  * exception statement from your version.
  */
 
-#ifndef SEARCHSORTMODEL_H
-#define SEARCHSORTMODEL_H
+#pragma once
 
 #include <QSortFilterProxyModel>
 #include <QStringList>
-#include "base/utils/string.h"
 
-class SearchSortModel : public QSortFilterProxyModel
+#include "base/utils/compare.h"
+
+class SearchSortModel final : public QSortFilterProxyModel
 {
     using base = QSortFilterProxyModel;
 
@@ -44,16 +45,23 @@ public:
         SIZE,
         SEEDS,
         LEECHES,
+        ENGINE_NAME,
         ENGINE_URL,
+        PUB_DATE,
         DL_LINK,
         DESC_LINK,
         NB_SEARCH_COLUMNS
     };
 
+    enum SearchDataRole
+    {
+        UnderlyingDataRole = Qt::UserRole
+    };
+
     explicit SearchSortModel(QObject *parent = nullptr);
 
     void enableNameFilter(bool enabled);
-    void setNameFilter(const QString &searchTerm = QString());
+    void setNameFilter(const QString &searchTerm = {});
 
     //! \brief Sets parameters for filtering by size
     //! \param minSize minimal size in bytes
@@ -85,12 +93,12 @@ protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override;
 
 private:
-    bool m_isNameFilterEnabled;
+    bool m_isNameFilterEnabled = false;
     QString m_searchTerm;
     QStringList m_searchTermWords;
-    int m_minSeeds, m_maxSeeds;
-    int m_minLeeches, m_maxLeeches;
-    qint64 m_minSize, m_maxSize;
-};
+    int m_minSeeds = 0, m_maxSeeds = -1;
+    int m_minLeeches = 0, m_maxLeeches = -1;
+    qint64 m_minSize = 0, m_maxSize = -1;
 
-#endif // SEARCHSORTMODEL_H
+    Utils::Compare::NaturalLessThan<Qt::CaseInsensitive> m_naturalLessThan;
+};

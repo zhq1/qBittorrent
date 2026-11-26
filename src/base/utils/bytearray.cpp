@@ -1,6 +1,7 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2018  Mike Tzou (Chocobo1)
+ * Copyright (C) 2023-2025  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2018-2026  Mike Tzou (Chocobo1)
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,39 +29,108 @@
 
 #include "bytearray.h"
 
+#include <QByteArray>
+#include <QByteArrayMatcher>
 #include <QList>
 
-QList<QByteArray> Utils::ByteArray::splitToViews(const QByteArray &in, const QByteArray &sep, const QString::SplitBehavior behavior)
+QList<QByteArrayView> Utils::ByteArray::splitToViews(const QByteArrayView in, const QByteArrayView sep, const Qt::SplitBehavior behavior)
 {
-    if (sep.isEmpty())
-        return {in};
+    if (sep.isEmpty()) [[unlikely]]
+    {
+        QList<QByteArrayView> ret;
 
-    QList<QByteArray> ret;
+        if (behavior == Qt::KeepEmptyParts)
+        {
+            ret.reserve(in.size() + 2);
+            ret.emplace_back();
+        }
+        else
+        {
+            ret.reserve(in.size());
+        }
 
-    int head = 0;
-    while (head < in.size()) {
-        int end = in.indexOf(sep, head);
+        for (auto iter = in.cbegin(); iter < in.cend(); ++iter)
+            ret.emplace_back(iter, 1);
+
+        if (behavior == Qt::KeepEmptyParts)
+            ret.emplace_back();
+
+        return ret;
+    }
+
+    if (in.isEmpty()) [[unlikely]]
+        return (behavior == Qt::SkipEmptyParts) ? QList<QByteArrayView> {} : QList<QByteArrayView> {{}};
+
+    const QByteArrayMatcher matcher {sep};
+    QList<QByteArrayView> ret;
+    ret.reserve((behavior == Qt::SkipEmptyParts)
+            ? (1 + (in.size() / (sep.size() + 1)))
+            : (1 + (in.size() / sep.size())));
+    qsizetype head = 0;
+    while (head < in.size())
+    {
+        qsizetype end = matcher.indexIn(in, head);
         if (end < 0)
             end = in.size();
 
-        // omit empty parts
-        const QByteArray part = QByteArray::fromRawData((in.constData() + head), (end - head));
-        if (!part.isEmpty() || (behavior == QString::KeepEmptyParts))
+        const QByteArrayView part = in.sliced(head, (end - head));
+        if (!part.isEmpty() || (behavior == Qt::KeepEmptyParts))
             ret += part;
 
         head = end + sep.size();
     }
 
+    if ((behavior == Qt::KeepEmptyParts) && (head == in.size()))
+        ret.emplaceBack();
+
     return ret;
 }
 
-const QByteArray Utils::ByteArray::midView(const QByteArray &in, const int pos, const int len)
+QByteArray Utils::ByteArray::asQByteArray(const QByteArrayView view)
 {
-    if ((pos < 0) || (pos >= in.size()) || (len == 0))
-        return {};
+    // `QByteArrayView::toByteArray()` will deep copy the data
+    // So we provide our own fast path for appropriate situations/code
+    return QByteArray::fromRawData(view.constData(), view.size());
+}
 
-    const int validLen = ((len < 0) || (pos + len) >= in.size())
-            ? in.size() - pos
-            : len;
-    return QByteArray::fromRawData(in.constData() + pos, validLen);
+QByteArray Utils::ByteArray::toBase32(const QByteArray &in)
+{
+    const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const char padchar = '=';
+
+    const qsizetype inSize = in.size();
+
+    auto tmp = QByteArray((inSize + 4) / 5 * 8, Qt::Uninitialized);
+    qsizetype inIndex = 0;
+    char *out = tmp.data();
+    while (inIndex < inSize)
+    {
+        // encode 5 bytes at a time
+        qsizetype inPadLen = 5;
+        int64_t chunk = 0;
+        while (inPadLen > 0)
+        {
+            chunk |= static_cast<int64_t>(static_cast<uchar>(in.data()[inIndex++])) << (--inPadLen * 8);
+            if (inIndex == inSize)
+                break;
+        }
+
+        const int outCharCounts[] = {8, 7, 5, 4, 2};
+        for (int i = 7; i >= 0; --i)
+        {
+            if (i >= (8 - outCharCounts[inPadLen]))
+            {
+                const int shift = (i * 5);
+                const int64_t mask = static_cast<int64_t>(0x1f) << shift;
+                const int charIndex = (chunk & mask) >> shift;
+                *out++ = alphabet[charIndex];
+            }
+            else
+            {
+                *out++ = padchar;
+            }
+        }
+    }
+
+    return tmp;
 }

@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2017  Mike Tzou
+ * Copyright (C) 2017-2024  Mike Tzou (Chocobo1)
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -26,17 +26,12 @@
  * exception statement from your version.
  */
 
-#ifndef UTILS_RANDOM_H
-#define UTILS_RANDOM_H
+#pragma once
 
 #include <cstdint>
+#include <limits>
 
-namespace Utils
+namespace Utils::Random
 {
-    namespace Random
-    {
-        uint32_t rand(const uint32_t min = 0, const uint32_t max = UINT32_MAX);
-    }
+    uint32_t rand(uint32_t min = 0, uint32_t max = std::numeric_limits<uint32_t>::max());
 }
-
-#endif // UTILS_FS_H

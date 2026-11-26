@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022-2025  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,20 +27,23 @@
  * exception statement from your version.
  */
 
-#ifndef ADDNEWTORRENTDIALOG_H
-#define ADDNEWTORRENTDIALOG_H
+#pragma once
+
+#include <memory>
 
 #include <QDialog>
-#include <QScopedPointer>
-#include <QShortcut>
 
-#include "base/bittorrent/addtorrentparams.h"
-#include "base/bittorrent/infohash.h"
-#include "base/bittorrent/torrentinfo.h"
+#include "base/path.h"
+#include "base/settingvalue.h"
+#include "filterpatternformat.h"
+
+class LineEdit;
 
 namespace BitTorrent
 {
-    class MagnetUri;
+    class TorrentDescriptor;
+    class TorrentInfo;
+    struct AddTorrentParams;
 }
 
 namespace Ui
@@ -47,74 +51,67 @@ namespace Ui
     class AddNewTorrentDialog;
 }
 
-class PropListDelegate;
-class TorrentContentFilterModel;
-class TorrentFileGuard;
-
-class AddNewTorrentDialog : public QDialog
+class AddNewTorrentDialog final : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(AddNewTorrentDialog)
 
 public:
-    static const int minPathHistoryLength = 0;
-    static const int maxPathHistoryLength = 99;
+    explicit AddNewTorrentDialog(const BitTorrent::TorrentDescriptor &torrentDescr
+            , const BitTorrent::AddTorrentParams &inParams, QWidget *parent);
+    ~AddNewTorrentDialog() override;
 
-    ~AddNewTorrentDialog();
+    bool isDoNotDeleteTorrentChecked() const;
+    void updateMetadata(const BitTorrent::TorrentInfo &metadata);
 
-    static bool isEnabled();
-    static void setEnabled(bool value);
-    static bool isTopLevel();
-    static void setTopLevel(bool value);
-    static int savePathHistoryLength();
-    static void setSavePathHistoryLength(int value);
+signals:
+    void torrentAccepted(const BitTorrent::TorrentDescriptor &torrentDescriptor, const BitTorrent::AddTorrentParams &addTorrentParams);
+    void torrentRejected(const BitTorrent::TorrentDescriptor &torrentDescriptor);
 
-    static void show(QString source, const BitTorrent::AddTorrentParams &inParams, QWidget *parent);
-    static void show(QString source, QWidget *parent);
-
-private slots:
-    void showAdvancedSettings(bool show);
-    void displayContentTreeMenu(const QPoint &);
-    void updateDiskSpaceLabel();
-    void onSavePathChanged(const QString &newPath);
-    void renameSelectedFile();
-    void updateMetadata(const BitTorrent::TorrentInfo &info);
-    void handleDownloadFailed(const QString &url, const QString &reason);
-    void handleRedirectedToMagnet(const QString &url, const QString &magnetUri);
-    void handleDownloadFinished(const QString &url, const QString &filePath);
-    void TMMChanged(int index);
-    void categoryChanged(int index);
-    void doNotDeleteTorrentClicked(bool checked);
-
+public slots:
     void accept() override;
     void reject() override;
+    void done(int result) override;
+
+private slots:
+    void updateDiskSpaceLabel();
+    void onSavePathChanged(const Path &newPath);
+    void onDownloadPathChanged(const Path &newPath);
+    void onUseDownloadPathChanged(bool checked);
+    void TMMChanged(int index);
+    void categoryChanged(int index);
+    void contentLayoutChanged();
 
 private:
-    explicit AddNewTorrentDialog(const BitTorrent::AddTorrentParams &inParams, QWidget *parent);
-    bool loadTorrent(const QString &torrentPath);
-    bool loadMagnet(const BitTorrent::MagnetUri &magnetUri);
-    void populateSavePathComboBox();
-    void saveSavePathHistory() const;
-    int indexOfSavePath(const QString &savePath);
-    void loadState();
-    void saveState();
-    void setMetadataProgressIndicator(bool visibleIndicator, const QString &labelText = QString());
-    void setupTreeview();
-    void setCommentText(const QString &str) const;
-    void setSavePath(const QString &newPath);
+    class TorrentContentAdaptor;
+    struct Context;
 
     void showEvent(QShowEvent *event) override;
 
-    Ui::AddNewTorrentDialog *m_ui;
-    TorrentContentFilterModel *m_contentModel;
-    PropListDelegate *m_contentDelegate;
-    bool m_hasMetadata;
-    QString m_filePath;
-    BitTorrent::InfoHash m_hash;
-    BitTorrent::TorrentInfo m_torrentInfo;
-    QByteArray m_headerState;
-    int m_oldIndex;
-    QScopedPointer<TorrentFileGuard> m_torrentGuard;
-    BitTorrent::AddTorrentParams m_torrentParams;
-};
+    void setCurrentContext(std::shared_ptr<Context> context);
+    void updateCurrentContext();
+    void populateSavePaths();
+    void loadState();
+    void saveState();
+    void setMetadataProgressIndicator(bool visibleIndicator, const QString &labelText = {});
+    void setupTreeview();
+    void saveTorrentFile();
+    void showContentFilterContextMenu();
+    void setContentFilterPattern();
 
-#endif // ADDNEWTORRENTDIALOG_H
+    Ui::AddNewTorrentDialog *m_ui = nullptr;
+    std::unique_ptr<TorrentContentAdaptor> m_contentAdaptor;
+    int m_savePathIndex = -1;
+    int m_downloadPathIndex = -1;
+    bool m_useDownloadPath = false;
+    LineEdit *m_filterLine = nullptr;
+
+    std::shared_ptr<Context> m_currentContext;
+
+    SettingValue<QSize> m_storeDialogSize;
+    SettingValue<QString> m_storeDefaultCategory;
+    SettingValue<bool> m_storeRememberLastSavePath;
+    SettingValue<QByteArray> m_storeTreeHeaderState;
+    SettingValue<QByteArray> m_storeSplitterState;
+    SettingValue<FilterPatternFormat> m_storeFilterPatternFormat;
+};

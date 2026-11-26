@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2018  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2018-2026  Vladimir Golovnev <glassez@yandex.ru>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -28,33 +28,38 @@
 
 #include "apicontroller.h"
 
+#include <utility>
+
+#include <QHash>
 #include <QJsonDocument>
+#include <QList>
 #include <QMetaObject>
+#include <QScopeGuard>
 
 #include "apierror.h"
 
-APIController::APIController(ISessionManager *sessionManager, QObject *parent)
-    : QObject {parent}
-    , m_sessionManager {sessionManager}
+using namespace Qt::Literals::StringLiterals;
+
+APIController::APIController(IApplication *app, QObject *parent)
+    : ApplicationComponent(app, parent)
 {
 }
 
-QVariant APIController::run(const QString &action, const StringMap &params, const DataMap &data)
+APIResult APIController::run(const QString &action, const StringMap &params, const DataList &data)
 {
-    m_result.clear(); // clear result
     m_params = params;
     m_data = data;
+    [[maybe_unused]] const auto inputsGuard = qScopeGuard([this]
+    {
+        m_params = {};
+        m_data = {};
+    });
 
-    const QString methodName {action + QLatin1String("Action")};
-    if (!QMetaObject::invokeMethod(this, methodName.toLatin1().constData()))
-        throw APIError(APIErrorType::NotFound);
+    const QByteArray methodName = action.toLatin1() + "Action";
+    if (!QMetaObject::invokeMethod(this, methodName.constData()))
+        throw APIError(APIErrorType::NotFound, tr("Endpoint does not exist"));
 
-    return m_result;
-}
-
-ISessionManager *APIController::sessionManager() const
-{
-    return m_sessionManager;
+    return std::exchange(m_result, {});
 }
 
 const StringMap &APIController::params() const
@@ -62,30 +67,54 @@ const StringMap &APIController::params() const
     return m_params;
 }
 
-const DataMap &APIController::data() const
+const DataList &APIController::data() const
 {
     return m_data;
 }
 
-void APIController::checkParams(const QSet<QString> &requiredParams) const
+void APIController::requireParams(const QList<QString> &requiredParams) const
 {
-    const QSet<QString> params {this->params().keys().toSet()};
+    QStringList missingParams;
+    missingParams.reserve(requiredParams.size());
 
-    if (!params.contains(requiredParams))
-        throw APIError(APIErrorType::BadParams);
+    for (const QString &requiredParam : requiredParams)
+    {
+        if (!params().contains(requiredParam))
+            missingParams.append(requiredParam);
+    }
+
+    if (!missingParams.isEmpty())
+        throw APIError(APIErrorType::BadParams, tr("Missing required parameters: %1").arg(missingParams.join(u", ")));
 }
 
 void APIController::setResult(const QString &result)
 {
-    m_result = result;
+    m_result = RegularAPIResult {.data = result};
 }
 
 void APIController::setResult(const QJsonArray &result)
 {
-    m_result = QJsonDocument(result);
+    m_result = RegularAPIResult {.data = QJsonDocument(result)};
 }
 
 void APIController::setResult(const QJsonObject &result)
 {
-    m_result = QJsonDocument(result);
+    m_result = RegularAPIResult {.data = QJsonDocument(result)};
+}
+
+void APIController::setResult(const QByteArray &result, const QString &mimeType, const QString &filename)
+{
+    m_result = RegularAPIResult {.data = result, .mimeType = mimeType, .filename = filename};
+}
+
+void APIController::setResult(const Path &filePath)
+{
+    m_result = StreamFileAPIResult {.filePath = filePath};
+}
+
+void APIController::setStatus(const APIStatus status)
+{
+    Q_ASSERT(std::holds_alternative<RegularAPIResult>(m_result));
+
+    std::get<RegularAPIResult>(m_result).status = status;
 }

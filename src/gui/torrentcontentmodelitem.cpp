@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -28,22 +29,13 @@
 
 #include "torrentcontentmodelitem.h"
 
-#include <QDebug>
+#include <QVariant>
 
 #include "base/utils/misc.h"
-#include "base/utils/fs.h"
+#include "base/utils/string.h"
 #include "torrentcontentmodelfolder.h"
 
-TorrentContentModelItem::TorrentContentModelItem(TorrentContentModelFolder *parent)
-    : m_parentItem(parent)
-    , m_size(0)
-    , m_remaining(0)
-    , m_priority(prio::NORMAL)
-    , m_progress(0)
-    , m_availability(-1.)
-{
-}
-
+TorrentContentModelItem::TorrentContentModelItem() = default;
 TorrentContentModelItem::~TorrentContentModelItem() = default;
 
 bool TorrentContentModelItem::isRootItem() const
@@ -74,25 +66,23 @@ qreal TorrentContentModelItem::progress() const
 {
     Q_ASSERT(!isRootItem());
 
-    if (m_size > 0) return m_progress;
-
-    return 1;
+    return (m_size > 0) ? m_progress : 1;
 }
 
 qulonglong TorrentContentModelItem::remaining() const
 {
     Q_ASSERT(!isRootItem());
-    return m_remaining;
+    return (m_priority == BitTorrent::DownloadPriority::Ignored) ? 0 : m_remaining;
 }
 
 qreal TorrentContentModelItem::availability() const
 {
     Q_ASSERT(!isRootItem());
 
-    return m_size > 0 ? m_availability : 0.;
+    return (m_size > 0) ? m_availability : 0;
 }
 
-int TorrentContentModelItem::priority() const
+BitTorrent::DownloadPriority TorrentContentModelItem::priority() const
 {
     Q_ASSERT(!isRootItem());
     return m_priority;
@@ -103,18 +93,69 @@ int TorrentContentModelItem::columnCount() const
     return NB_COL;
 }
 
-QVariant TorrentContentModelItem::data(int column) const
+QString TorrentContentModelItem::displayData(const int column) const
 {
     if (isRootItem())
         return m_itemData.value(column);
 
-    switch (column) {
+    switch (column)
+    {
     case COL_NAME:
         return m_name;
     case COL_PRIO:
-        return m_priority;
+        switch (m_priority)
+        {
+        case BitTorrent::DownloadPriority::Mixed:
+            return tr("Mixed", "Mixed (priorities");
+        case BitTorrent::DownloadPriority::Ignored:
+            return tr("Do not download", "Do not download (priority)");
+        case BitTorrent::DownloadPriority::High:
+            return tr("High", "High (priority)");
+        case BitTorrent::DownloadPriority::Maximum:
+            return tr("Maximum", "Maximum (priority)");
+        default:
+            return tr("Normal", "Normal (priority)");
+        }
     case COL_PROGRESS:
-        return progress();
+        return (m_progress >= 1)
+               ? u"100%"_s
+               : (Utils::String::fromDouble((m_progress * 100), 1) + u'%');
+    case COL_SIZE:
+        return Utils::Misc::friendlyUnit(m_size);
+    case COL_REMAINING:
+        return Utils::Misc::friendlyUnit(remaining());
+    case COL_AVAILABILITY:
+        {
+            const qreal avail = availability();
+            if (avail < 0)
+                return tr("N/A");
+
+            const QString value = (avail >= 1)
+                    ? u"100"_s
+                    : Utils::String::fromDouble((avail * 100), 1);
+            return (value + u'%');
+        }
+    default:
+        Q_UNREACHABLE();
+        break;
+    }
+
+    return {};
+}
+
+QVariant TorrentContentModelItem::underlyingData(const int column) const
+{
+    if (isRootItem())
+        return m_itemData.value(column);
+
+    switch (column)
+    {
+    case COL_NAME:
+        return m_name;
+    case COL_PRIO:
+        return static_cast<int>(m_priority);
+    case COL_PROGRESS:
+        return progress() * 100;
     case COL_SIZE:
         return m_size;
     case COL_REMAINING:
@@ -122,9 +163,11 @@ QVariant TorrentContentModelItem::data(int column) const
     case COL_AVAILABILITY:
         return availability();
     default:
-        Q_ASSERT(false);
-        return QVariant();
+        Q_UNREACHABLE();
+        break;
     }
+
+    return {};
 }
 
 int TorrentContentModelItem::row() const

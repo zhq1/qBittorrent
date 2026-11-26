@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -26,40 +27,44 @@
  * exception statement from your version.
  */
 
-#ifndef TORRENTCONTENTMODELFOLDER_H
-#define TORRENTCONTENTMODELFOLDER_H
+#pragma once
 
 #include "torrentcontentmodelitem.h"
 
-class TorrentContentModelFolder : public TorrentContentModelItem
+namespace BitTorrent
+{
+    enum class DownloadPriority;
+}
+
+class TorrentContentModelFolder final : public TorrentContentModelItem
 {
 public:
     // Folder constructor
-    TorrentContentModelFolder(const QString &name, TorrentContentModelFolder *parent);
+    explicit TorrentContentModelFolder(const QString &name);
 
     // Invisible root item constructor
-    TorrentContentModelFolder(const QList<QVariant> &data);
+    explicit TorrentContentModelFolder(const QList<QString> &data);
 
-    ~TorrentContentModelFolder();
+    ~TorrentContentModelFolder() override;
 
     ItemType itemType() const override;
 
-    void increaseSize(qulonglong delta);
     void recalculateProgress();
     void recalculateAvailability();
     void updatePriority();
 
-    void setPriority(int newPriority, bool updateParent = true) override;
+    void setPriority(BitTorrent::DownloadPriority newPriority, bool updateParent = true) override;
 
     void deleteAllChildren();
     const QList<TorrentContentModelItem*> &children() const;
     void appendChild(TorrentContentModelItem *item);
+    void removeChild(TorrentContentModelItem *item);
     TorrentContentModelItem *child(int row) const;
-    TorrentContentModelFolder *childFolderWithName(const QString &name) const;
     int childCount() const;
 
 private:
-    QList<TorrentContentModelItem*> m_childItems;
-};
+    void increaseSize(qulonglong delta);
+    void decreaseSize(qulonglong delta);
 
-#endif // TORRENTCONTENTMODELFOLDER_H
+    QList<TorrentContentModelItem *> m_childItems;
+};

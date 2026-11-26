@@ -1,5 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
+ * Copyright (C) 2022-2026  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2006-2012  Christophe Dumez <chris@qbittorrent.org>
  *
  * This program is free software; you can redistribute it and/or
@@ -28,30 +29,23 @@
 
 #include "torrentcontentfiltermodel.h"
 
-#include "base/utils/string.h"
 #include "torrentcontentmodel.h"
 
 TorrentContentFilterModel::TorrentContentFilterModel(QObject *parent)
     : QSortFilterProxyModel(parent)
-    , m_model(new TorrentContentModel(this))
 {
-    connect(m_model, &TorrentContentModel::filteredFilesChanged, this, &TorrentContentFilterModel::filteredFilesChanged);
-    setSourceModel(m_model);
     // Filter settings
     setFilterKeyColumn(TorrentContentModelItem::COL_NAME);
-    setFilterRole(Qt::DisplayRole);
+    setFilterRole(TorrentContentModel::UnderlyingDataRole);
     setDynamicSortFilter(true);
     setSortCaseSensitivity(Qt::CaseInsensitive);
+    setSortRole(TorrentContentModel::UnderlyingDataRole);
 }
 
-TorrentContentFilterModel::~TorrentContentFilterModel()
+void TorrentContentFilterModel::setSourceModel(TorrentContentModel *model)
 {
-    delete m_model;
-}
-
-TorrentContentModel *TorrentContentFilterModel::model() const
-{
-     return m_model;
+    m_model = model;
+    QSortFilterProxyModel::setSourceModel(m_model);
 }
 
 TorrentContentModelItem::ItemType TorrentContentFilterModel::itemType(const QModelIndex &index) const
@@ -64,19 +58,28 @@ int TorrentContentFilterModel::getFileIndex(const QModelIndex &index) const
     return m_model->getFileIndex(mapToSource(index));
 }
 
+QSet<int> TorrentContentFilterModel::getFileIndexes(const QModelIndex &itemIndex) const
+{
+    return m_model->getFileIndexes(mapToSource(itemIndex));
+}
+
 QModelIndex TorrentContentFilterModel::parent(const QModelIndex &child) const
 {
-    if (!child.isValid()) return QModelIndex();
+    if (!child.isValid())
+        return {};
 
     QModelIndex sourceParent = m_model->parent(mapToSource(child));
-    if (!sourceParent.isValid()) return QModelIndex();
+    if (!sourceParent.isValid())
+        return {};
 
     return mapFromSource(sourceParent);
 }
 
 bool TorrentContentFilterModel::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const
 {
-    if (m_model->itemType(m_model->index(sourceRow, 0, sourceParent)) == TorrentContentModelItem::FolderType) {
+    const QModelIndex sourceIndex = m_model->index(sourceRow, 0, sourceParent);
+    if (m_model->itemType(sourceIndex) == TorrentContentModelItem::FolderType)
+    {
         // accept folders if they have at least one filtered item
         return hasFiltered(m_model->index(sourceRow, 0, sourceParent));
     }
@@ -86,42 +89,30 @@ bool TorrentContentFilterModel::filterAcceptsRow(int sourceRow, const QModelInde
 
 bool TorrentContentFilterModel::lessThan(const QModelIndex &left, const QModelIndex &right) const
 {
-    switch (sortColumn()) {
-    case TorrentContentModelItem::COL_NAME: {
+    switch (sortColumn())
+    {
+    case TorrentContentModelItem::COL_NAME:
+        {
             const TorrentContentModelItem::ItemType leftType = m_model->itemType(m_model->index(left.row(), 0, left.parent()));
             const TorrentContentModelItem::ItemType rightType = m_model->itemType(m_model->index(right.row(), 0, right.parent()));
 
-            if (leftType == rightType) {
+            if (leftType == rightType)
+            {
                 const QString strL = left.data().toString();
                 const QString strR = right.data().toString();
-                return Utils::String::naturalLessThan<Qt::CaseInsensitive>(strL, strR);
+                return m_naturalLessThan(strL, strR);
             }
-            else if ((leftType == TorrentContentModelItem::FolderType) && (sortOrder() == Qt::AscendingOrder)) {
+
+            if ((leftType == TorrentContentModelItem::FolderType) && (sortOrder() == Qt::AscendingOrder))
+            {
                 return true;
             }
-            else {
-                return false;
-            }
+
+            return false;
         }
-    default:
-        return QSortFilterProxyModel::lessThan(left, right);
-    };
-}
+    }
 
-void TorrentContentFilterModel::selectAll()
-{
-    for (int i = 0; i < rowCount(); ++i)
-        setData(index(i, 0), Qt::Checked, Qt::CheckStateRole);
-
-    emit dataChanged(index(0,0), index(rowCount(), columnCount()));
-}
-
-void TorrentContentFilterModel::selectNone()
-{
-    for (int i = 0; i < rowCount(); ++i)
-        setData(index(i, 0), Qt::Unchecked, Qt::CheckStateRole);
-
-    emit dataChanged(index(0,0), index(rowCount(), columnCount()));
+    return QSortFilterProxyModel::lessThan(left, right);
 }
 
 bool TorrentContentFilterModel::hasFiltered(const QModelIndex &folder) const
@@ -129,18 +120,22 @@ bool TorrentContentFilterModel::hasFiltered(const QModelIndex &folder) const
     // this should be called only with folders
     // check if the folder name itself matches the filter string
     QString name = folder.data().toString();
-    if (name.contains(filterRegExp()))
+    if (name.contains(filterRegularExpression()))
         return true;
-    for (int child = 0; child < m_model->rowCount(folder); ++child) {
+
+    for (int child = 0; child < m_model->rowCount(folder); ++child)
+    {
         QModelIndex childIndex = m_model->index(child, 0, folder);
-        if (m_model->hasChildren(childIndex)) {
+        if (m_model->hasChildren(childIndex))
+        {
             if (hasFiltered(childIndex))
                 return true;
-            else
-                continue;
+
+            continue;
         }
+
         name = childIndex.data().toString();
-        if (name.contains(filterRegExp()))
+        if (name.contains(filterRegularExpression()))
             return true;
     }
 

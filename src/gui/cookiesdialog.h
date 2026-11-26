@@ -26,21 +26,23 @@
  * exception statement from your version.
  */
 
-#ifndef COOKIESDIALOG_H
-#define COOKIESDIALOG_H
+#pragma once
 
 #include <QDialog>
+
+#include "base/settingvalue.h"
+
+class CookiesModel;
 
 namespace Ui
 {
     class CookiesDialog;
 }
 
-class CookiesModel;
-
-class CookiesDialog : public QDialog
+class CookiesDialog final : public QDialog
 {
     Q_OBJECT
+    Q_DISABLE_COPY_MOVE(CookiesDialog)
 
 public:
     explicit CookiesDialog(QWidget *parent = nullptr);
@@ -54,8 +56,9 @@ private slots:
     void onButtonDeleteClicked();
 
 private:
-    Ui::CookiesDialog *m_ui;
-    CookiesModel *m_cookiesModel;
-};
+    Ui::CookiesDialog *m_ui = nullptr;
+    CookiesModel *m_cookiesModel = nullptr;
 
-#endif // COOKIESDIALOG_H
+    SettingValue<QSize> m_storeDialogSize;
+    SettingValue<QByteArray> m_storeViewState;
+};

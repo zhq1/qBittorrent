@@ -26,10 +26,9 @@
  * exception statement from your version.
  */
 
-#ifndef QBT_INDEXRANGE_H
-#define QBT_INDEXRANGE_H
+#pragma once
 
-#include <QtGlobal>
+#include <QtAssert>
 
 // Interval is defined via [first;last]
 template <typename Index>
@@ -38,7 +37,7 @@ class IndexInterval
 public:
     using IndexType = Index;
 
-    IndexInterval(IndexType first, IndexType last)  // add constexpr when using C++14
+    constexpr IndexInterval(const IndexType first, const IndexType last)
         : m_first {first}
         , m_last {last}
     {
@@ -56,12 +55,12 @@ public:
     }
 
 private:
-    const IndexType m_first;
-    const IndexType m_last;
+    IndexType m_first;
+    IndexType m_last;
 };
 
 template <typename T>
-constexpr IndexInterval<T> makeInterval(T first, T last)
+constexpr IndexInterval<T> makeInterval(const T first, const T last)
 {
     return {first, last};
 }
@@ -74,13 +73,51 @@ public:
     using IndexType = Index;
     using IndexDiffType = IndexDiff;
 
+    class Iterator
+    {
+    public:
+        explicit constexpr Iterator(const IndexType index)
+            : m_index {index}
+        {
+        }
+
+        constexpr Iterator(const Iterator &) = default;
+
+        constexpr IndexType operator*() const
+        {
+            return m_index;
+        }
+
+        constexpr Iterator &operator++()
+        {
+            ++m_index;
+            return *this;
+        }
+
+        constexpr Iterator operator++(int)
+        {
+            const Iterator iter {*this};
+            ++(*this);
+            return iter;
+        }
+
+        // comparing iterators from different containers is undefined behavior in C++ standard library
+        friend constexpr bool operator==(const Iterator &left, const Iterator &right)
+        {
+            return (*left == *right);
+        }
+
+    private:
+        IndexType m_index;
+    };
+
     constexpr IndexRange()
         : m_first {0}
         , m_size {0}
     {
     }
 
-    constexpr IndexRange(IndexType first, IndexDiffType size)
+    constexpr IndexRange(const IndexType first, const IndexDiffType size)
         : m_first {first}
         , m_size {size}
     {
@@ -92,14 +129,14 @@ public:
     {
     }
 
-    constexpr IndexType begin() const
+    constexpr Iterator begin() const
     {
-        return m_first;
+        return Iterator {m_first};
     }
 
-    constexpr IndexType end() const
+    constexpr Iterator end() const
     {
-        return (m_first + m_size);
+        return Iterator {m_first + m_size};
     }
 
     constexpr IndexDiffType size() const
@@ -126,5 +163,3 @@ private:
     IndexType m_first;
     IndexDiffType m_size;
 };
-
-#endif // QBT_INDEXRANGE_H

@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2017  Vladimir Golovnev <glassez@yandex.ru>
+ * Copyright (C) 2017-2022  Vladimir Golovnev <glassez@yandex.ru>
  * Copyright (C) 2010  Christophe Dumez <chris@qbittorrent.org>
  * Copyright (C) 2010  Arnaud Demaiziere <arnaud@qbittorrent.org>
  *
@@ -39,15 +39,14 @@ namespace RSS
 {
     class Feed;
 
-    class Article : public QObject
+    class Article final : public QObject
     {
         Q_OBJECT
-        Q_DISABLE_COPY(Article)
+        Q_DISABLE_COPY_MOVE(Article)
 
         friend class Feed;
 
         Article(Feed *feed, const QVariantHash &varHash);
-        Article(Feed *feed, const QJsonObject &jsonObj);
 
     public:
         static const QString KeyId;
@@ -72,9 +71,8 @@ namespace RSS
 
         void markAsRead();
 
-        QJsonObject toJsonObject() const;
-
-        static bool articleDateRecentThan(Article *article, const QDateTime &date);
+        static bool articleDateRecentThan(const Article *article, const QDateTime &date);
+        static bool isSupportedTorrentURL(const QString &url);
 
     signals:
         void read(Article *article = nullptr);

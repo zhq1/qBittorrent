@@ -1,6 +1,6 @@
 /*
  * Bittorrent Client using Qt and libtorrent.
- * Copyright (C) 2014  sledgehammer999 <sledgehammer999@qbittorrent.org>
+ * Copyright (C) 2014  sledgehammer999 <hammered999@gmail.com>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -27,6 +27,8 @@
  */
 
 #include "raisedmessagebox.h"
+
+#include "utils.h"
 
 RaisedMessageBox::RaisedMessageBox(QMessageBox::Icon icon, const QString &title, const QString &text,
                                    QMessageBox::StandardButtons buttons, QWidget *parent, Qt::WindowFlags f)
@@ -64,6 +66,10 @@ QMessageBox::StandardButton RaisedMessageBox::warning(QWidget *parent, const QSt
 void RaisedMessageBox::showEvent(QShowEvent *event)
 {
     QMessageBox::showEvent(event);
+
+    if (parentWidget() && parentWidget()->isMinimized())
+        move(Utils::Gui::screenCenter(this));
+
     activateWindow();
     raise();
 }
